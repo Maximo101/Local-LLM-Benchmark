@@ -146,6 +146,7 @@ def test_fallback_dotenv_strips_inline_comments(monkeypatch, tmp_path):
     (tmp_path / ".env").write_text('RUNS_PER_PROMPT=3            # median is reported\nCURRENCY_SYMBOL="€"  # q\n'
                                    "HF_TOKEN=\nTOKEN_X=abc#notacomment\n")
     monkeypatch.setattr(config, "SCRIPT_DIR", tmp_path)
+    monkeypatch.setattr(config, "ENV_FILE", None)              # this test reads <SCRIPT_DIR>/.env (conftest sets a default)
     for k in ("RUNS_PER_PROMPT", "CURRENCY_SYMBOL", "TOKEN_X"):
         monkeypatch.delenv(k, raising=False)
     real_import = builtins.__import__
@@ -206,6 +207,10 @@ def test_sandbox_selftest_all_pass(cfg):
     sandbox.resolve_sandbox(cfg, run_selftest=False)
     results = sandbox.selftest(cfg)
     failed = [d for d, ok in results if not ok]
+    if failed == ["outbound network is blocked"] and not sandbox._can_unshare():
+        pytest.skip("this host does not allow unprivileged `unshare -rn` (e.g. Ubuntu/Kubuntu AppArmor user-namespace "
+                    "restriction), so the plain subprocess sandbox cannot drop the network; the tool warns about this "
+                    "at run time. Use EVAL_CODE_SANDBOX=docker for network isolation.")
     assert not failed, failed
 
 

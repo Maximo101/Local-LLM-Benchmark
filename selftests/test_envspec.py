@@ -128,6 +128,7 @@ def test_fallback_reader_last_line_wins_like_python_dotenv(tmp_path, monkeypatch
     (tmp_path / ".env").write_text("LLMB_T_DUP=1\nLLMB_T_DUP=2\nLLMB_T_Q=\"a # b\"  # c\n", encoding="utf-8")
     monkeypatch.setattr(config, "SCRIPT_DIR", tmp_path)
     monkeypatch.setattr(envspec, "SCRIPT_DIR", tmp_path)
+    monkeypatch.setattr(config, "ENV_FILE", None)              # this test reads <SCRIPT_DIR>/.env (conftest sets a default)
     monkeypatch.setitem(sys.modules, "dotenv", None)          # import fails -> built-in reader
     monkeypatch.delenv("LLMB_T_DUP", raising=False)
     monkeypatch.delenv("LLMB_T_Q", raising=False)

@@ -166,7 +166,7 @@ def build_report(results, cfg, info):
     iso = lambda t: datetime.fromtimestamp(t).astimezone().isoformat(timespec="seconds") if t else None
     return {
         "schema_version": SCHEMA_VERSION,
-        "tool": {"name": "llama-swap-llm-benchmark", "version": __version__},
+        "tool": {"name": "Local-LLM-Benchmark", "version": __version__},
         "run": {"id": info.get("stamp"), "started_at": iso(started), "finished_at": iso(finished),
                 "duration_s": round(finished - started, 1) if started and finished else None,
                 "status": info.get("status", "complete"), "mode": info.get("mode"),

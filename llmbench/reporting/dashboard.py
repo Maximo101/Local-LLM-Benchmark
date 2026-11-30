@@ -27,7 +27,7 @@ def chartjs_tag():
         return CDN_TAG
     return "<script>" + js.replace("</script", "<\\/script") + "</script>"
 GPU_LABELS = {"nvml": "NVML (pynvml)", "smi": "nvidia-smi", "none": "no GPU telemetry"}
-REPO_URL = "https://github.com/Maximo101/llama-swap-llm-benchmark"
+REPO_URL = "https://github.com/Maximo101/Local-LLM-Benchmark"
 BUILTIN_URLS = {"toolcall": REPO_URL + "/blob/main/llmbench/evals/toolcall_cases.py"}
 
 

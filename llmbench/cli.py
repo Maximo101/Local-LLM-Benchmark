@@ -521,7 +521,7 @@ def notify(cfg, info, stamp, code, seconds, demo=False):
         return
     results = info.get("results") or []
     ranked = sorted((r for r in results if r.get("score_agent") is not None), key=lambda r: -r["score_agent"])
-    body = {"tool": "llama-swap-llm-benchmark", "run": stamp, "host": status.hostname(),
+    body = {"tool": "Local-LLM-Benchmark", "run": stamp, "host": status.hostname(),
             "status": {0: "complete", 2: "partial", 130: "interrupted"}.get(code, "failed"), "exit_code": code,
             "duration_s": round(seconds), "error": info.get("error"),
             "models": len(results), "models_ok": sum(1 for r in results if r.get("status") == "ok"),
