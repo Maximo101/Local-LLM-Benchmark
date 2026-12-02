@@ -267,3 +267,51 @@ def test_settings_ui_missing_env_example(ui, tmp_path, monkeypatch):
     code, _, body = _req(u.port, "GET", "/api/state")
     assert code == 500
     assert "'.env.example' not found next to benchmark.py" in body.get("error", "")
+
+
+# --------------------------------------------------------------------------- 10. prefill 90k (92160) slot
+def test_prefill_90k_slot_csv_json_dashboard_and_no_score_change(monkeypatch, tmp_path):
+    from llmbench import reload as reload_mod
+    from llmbench.config import PREFILL_SLOTS
+    from llmbench.reporting import dashboard, json_out
+    from llmbench.scoring import FIELDS
+
+    assert PREFILL_SLOTS[92160] == "90k"
+    # Append-only CSV header: prefill_90k_tps is appended at the end, existing order unchanged
+    assert FIELDS[-1] == "prefill_90k_tps"
+    assert FIELDS.index("prefill_128k_tps") == FIELDS.index("prefill_64k_tps") + 1
+    assert "prefill_90k_tps" in json_out._GROUPS["context"]
+
+    monkeypatch.setenv("PREFILL_CTX_TESTS", "65536,92160,131072")
+    monkeypatch.setenv("OUTPUT_DIR", str(tmp_path))
+    cfg = load_config()
+    assert cfg.prefill_ctx_tests == (65536, 92160, 131072)
+
+    # Zero scoring change: adding prefill_90k_tps does not alter score_agent or score_sweet
+    def make_row(with_90k):
+        r = blank("GLM-4.7-90k")
+        r.update(ctx_size=92160, avg_tps=90.0, tech_tps=90.0, logic_tps=90.0, prefill_tps=3000.0,
+                 prefill_64k_tps=830.0, vram_gb=14.0, vram_total_gb=16.0, vram_delta_gb=13.5,
+                 eval_mmlu_pro_pct=80.0, eval_mmlu_pro_n=43, eval_toolcall_pct=95.0, eval_toolcall_n=43,
+                 longctx_64k_pct=100.0, longctx_90k_pct=100.0)
+        if with_90k:
+            r["prefill_90k_tps"] = 610.0
+        return r
+
+    r_without, r_with = make_row(False), make_row(True)
+    finalize([r_without], cfg)
+    finalize([r_with], cfg)
+    assert r_with["score_agent"] == r_without["score_agent"]
+    assert r_with["score_sweet"] == r_without["score_sweet"]
+
+    # JSON round-trip & dashboard META.prefill_lengths
+    doc = build_report([r_with], cfg, {"id": "20261202_120000", "status": "complete"})
+    assert doc["models"][0]["context"]["prefill_90k_tps"] == 610.0
+    rows_back = reload_mod.rows_from_json(doc)
+    assert rows_back[0]["prefill_90k_tps"] == 610.0
+
+    out_html = tmp_path / "dash.html"
+    dashboard.render_dashboard([r_with], cfg, out_html, "RAPL", "RTX 5070 Ti")
+    html = out_html.read_text(encoding="utf-8")
+    assert '"prefill_lengths": ["64k", "90k", "128k"]' in html
+    assert '"prefill_90k_tps": 610.0' in html

@@ -57,7 +57,9 @@ LAUNCH_FIELDS = ["kv_type", "flash_attn", "ngl", "n_cpu_moe", "ubatch", "batch",
 GGUF_FIELDS = ["gguf_gb", "mmproj_gb", "bpw", "gguf_arch", "attn_type", "n_layers", "full_attn_layers", "swa_layers",
                "n_ctx_train", "expert_count", "expert_used", "kv_kib_token", "kv_swa_gb", "kv_approx", "kv_gb_ctx",
                "max_ctx_vram", "tok_per_word"]
-CTX_FIELDS = ["ctx_ok"] + [f"prefill_{v}_tps" for v in PREFILL_SLOTS.values()] \
+_ORIG_PREFILL_SLOTS = ("8k", "16k", "32k", "64k", "128k")
+_ORIG_PREFILL_TOKENS = (8192, 16384, 32768, 65536, 131072)
+CTX_FIELDS = ["ctx_ok"] + [f"prefill_{v}_tps" for v in _ORIG_PREFILL_SLOTS] \
     + ["agent_prompt_tokens", "agent_ttft_s", "agent_ttft_warm_s"] \
     + ["prefill_depth_tps", "prefill_depth_ttft_s", "prefill_depth_tokens", "prefill_depth_new"] \
     + [f"longctx_{v}_pct" for v in LONGCTX_SLOTS.values()] + ["longctx_avg_pct", "longctx_kv_ok", "longctx_note"]
@@ -73,7 +75,8 @@ FIELDS = ["timestamp", "model", "status", "error", "params_b", "active_b", "arch
           "ram_total_gb", "ram_used_gb", "ram_pct", "ram_idle_gb", "ram_delta_gb", "ram_proc_gb", "ram_spill_gb", "ram_overhead_gb",
           "energy_wh", "j_per_token", "cost_1m_peak", "cost_1m_off", "cost_1kq_peak", "cost_1kq_off",
           "tps_per_watt", "goldilocks", "score_chat", "score_agent", "vram_fit", "score_sweet", "eligible"] + EVAL_FIELDS \
-    + LAUNCH_FIELDS + GGUF_FIELDS + CTX_FIELDS + BUDGET_FIELDS + TIMING_FIELDS + AGENT_FIELDS
+    + LAUNCH_FIELDS + GGUF_FIELDS + CTX_FIELDS + BUDGET_FIELDS + TIMING_FIELDS + AGENT_FIELDS \
+    + ["prefill_90k_tps"]
 
 
 def blank(name):
@@ -284,7 +287,7 @@ def proxy_quality(r):
 
 def best_prefill(r):
     """The longest-prompt prefill speed measured (what an agent's 10-60k prompts see), else the short test."""
-    for v in reversed(list(PREFILL_SLOTS.values())):
+    for v in reversed(_ORIG_PREFILL_SLOTS):
         if r.get(f"prefill_{v}_tps"):
             return r[f"prefill_{v}_tps"]
     return r.get("prefill_tps")
@@ -304,7 +307,7 @@ def depth_slot(r):
     n = r.get("prefill_depth_tokens")
     if not n or not r.get("prefill_depth_tps"):
         return None
-    return min(PREFILL_SLOTS, key=lambda s: abs(math.log(n / s)))
+    return min(_ORIG_PREFILL_TOKENS, key=lambda s: abs(math.log(n / s)))
 
 
 def reference_depth(rows):

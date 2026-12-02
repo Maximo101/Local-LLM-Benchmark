@@ -149,7 +149,7 @@ def _env_ints(name, default=()):
 
 
 # Fixed result columns for the prompt-length tests (CSV needs a stable header). Lengths in .env are snapped to these.
-PREFILL_SLOTS = {8192: "8k", 16384: "16k", 32768: "32k", 65536: "64k", 131072: "128k"}
+PREFILL_SLOTS = {8192: "8k", 16384: "16k", 32768: "32k", 65536: "64k", 92160: "90k", 131072: "128k"}
 LONGCTX_SLOTS = {32768: "32k", 65536: "64k", 92160: "90k", 131072: "128k"}
 
 

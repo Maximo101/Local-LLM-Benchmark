@@ -509,7 +509,7 @@ function renderCharts(OKR){
       options:{indexAxis:'y', plugins:{legend:{display:true}}, scales:{x:{type:'logarithmic', min:1, title:axTitle('tokens/sec (log scale)')}, y:{ticks:yTicks}}}});
   }
 
-  const PFCOL = ['#58a6ff','#3fb950','#d29922','#f0883e','#db61a2','#8b949e'];
+  const PFCOL = ['#58a6ff','#3fb950','#d29922','#f0883e','#db61a2','#a371f7','#8b949e'];
   const pl = OKR.filter(m=>PFL.some(l=>m['prefill_'+l+'_tps']!=null)).sort((a,b)=>(bestPf(b)||0)-(bestPf(a)||0));
   if (PFL.length && box('pctx', pl, Math.max(380, pl.length*(PFL.length*12+16)+100))){
     const sets = [{label:'~'+Math.round((ALLOK.find(m=>m.prefill_tokens)?.prefill_tokens||1400)/100)/10+'k (short test)', k:'prefill_tps'}]

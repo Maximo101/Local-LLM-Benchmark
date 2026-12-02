@@ -75,7 +75,8 @@ _GROUPS = {
     "gguf": ["gguf_gb", "mmproj_gb", "bpw", "gguf_arch", "attn_type", "n_layers", "full_attn_layers", "swa_layers",
              "n_ctx_train", "expert_count", "expert_used", "kv_kib_token", "kv_swa_gb", "kv_approx", "kv_gb_ctx",
              "max_ctx_vram", "tok_per_word"],
-    "context": ["ctx_ok", "prefill_8k_tps", "prefill_16k_tps", "prefill_32k_tps", "prefill_64k_tps", "prefill_128k_tps",
+    "context": ["ctx_ok", "prefill_8k_tps", "prefill_16k_tps", "prefill_32k_tps", "prefill_64k_tps",
+                "prefill_90k_tps", "prefill_128k_tps",
                 "agent_prompt_tokens", "agent_ttft_s", "agent_ttft_warm_s",
                 # v2.3: prefill at depth
                 "prefill_depth_tps", "prefill_depth_ttft_s", "prefill_depth_tokens", "prefill_depth_new"],
