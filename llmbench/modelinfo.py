@@ -55,6 +55,27 @@ def _launch(cfg, session, host, model, strata):
     return None, "none"
 
 
+def infer_kv_unified(props, configured_ctx=None, argv_kv_unified=None, argv_parallel=None):
+    """Determine whether llama-server shares one KV pool across slots.
+    Prefers /props when total_slots > 1 and the configured context (-c) is known:
+      - n_ctx >= configured_ctx (within 5%): every slot sees the full context -> shared pool (True)
+      - n_ctx <= configured_ctx / total_slots (within 15%): pool is divided per slot -> split (False)
+    Falls back to launch argv only when /props cannot decide."""
+    props = props or {}
+    slots = props.get("total_slots")
+    p_ctx = props_ctx(props)
+    if slots and slots > 1 and p_ctx and configured_ctx:
+        if p_ctx >= configured_ctx * 0.95:
+            return True
+        if p_ctx <= (configured_ctx / slots) * 1.15:
+            return False
+    if argv_kv_unified is not None:
+        return argv_kv_unified
+    if argv_parallel not in (None, -1):
+        return False                    # explicit -np N without -kvu: every slot owns ctx / N
+    return None
+
+
 def _apply_launch(r, info):
     r["offload"] = offload_summary(info) or "none"
     r["kv_type"] = kv_label(info["ctk"], info["ctv"]) or "f16"        # llama.cpp's default when no flag is given
@@ -64,8 +85,6 @@ def _apply_launch(r, info):
     r["ubatch"] = info["ubatch"] or 512
     r["batch"] = info["batch"] or 2048
     r["parallel"] = info["parallel"]
-    # Shared KV pool across slots? Explicit flag wins; with -np left at auto, current llama.cpp enables it by default
-    # (older builds did not), so an unset flag stays None = unknown, and the eval runner then assumes a shared pool.
     r["kv_unified"] = info.get("kv_unified")
     if r["kv_unified"] is None and info.get("parallel") not in (None, -1):
         r["kv_unified"] = False         # explicit -np N without -kvu: every slot owns ctx / N
@@ -112,6 +131,7 @@ def collect(cfg, session, host, model, r, strata, warned):
         r["ctx_size"] = r["ctx_size"] or info["ctx"]
         if props.get("total_slots"):
             r["parallel"] = props["total_slots"]
+        r["kv_unified"] = infer_kv_unified(props, info.get("ctx"), info.get("kv_unified"), info.get("parallel"))
     elif not strata and not warned.get("launch"):
         warned["launch"] = True
         print("  [warn] launch flags not readable (no matching process in /proc, and /running shows no command): "

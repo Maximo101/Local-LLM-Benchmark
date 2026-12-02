@@ -46,12 +46,14 @@ from dataclasses import dataclass
 from .. import status
 from ..client import get_ctx, get_props, is_outage, post_chat, props_ctx, upstream_url, wait_ready
 from ..common import BenchError, BenchTimeout, add_time, avg, fmt_hms, stamp_line, now
+from ..modelinfo import infer_kv_unified
 from ..pause import CONTROL, PauseRestart
+from ..telemetry.host import parse_launch_args
 from ..config import (AUTO_BUDGET, EVAL_SPECS, FALLBACK_TOKENS, eval_temperature_for, funnel_stages, rows_for, sampling_label,
                       stage_rows, temperature_label, think_budget, think_budget_label, think_budget_basis)
-from .answers import extract_choice, strip_think
-from .cache import (ResultCache, SanityCheck, budget_free_key, model_fingerprint, question_key, same_answer,
-                    weak_model_fingerprint)
+from .answers import extract_choice, extract_code, strip_think
+from .cache import (GRADER_VERSION, ResultCache, SanityCheck, budget_free_key, grader_version, lcb_210_to_211_action,
+                    model_fingerprint, question_key, response_key, same_answer, weak_model_fingerprint)
 from .funnel import gate
 from .grading import grade_item
 from .longctx import run_longctx
@@ -211,6 +213,11 @@ class ModelEval:
         self.ctx, self.props, self.fp = ctx, props or {}, fp
         self.slots = self.props.get("total_slots") or r.get("parallel")
         self.kv_unified = r.get("kv_unified")
+        if self.kv_unified is None and self.props:
+            argv = r.get("_launch_argv")
+            info = parse_launch_args(argv[1:] if argv and not argv[0].startswith("-") else argv) if argv else {}
+            self.kv_unified = infer_kv_unified(self.props, info.get("ctx"), info.get("kv_unified"),
+                                               info.get("parallel"))
         self.think_tags = "<think>" in (self.props.get("chat_template") or "")
         self.upstream = upstream_url(phase.cfg, r["model"])
 
@@ -251,7 +258,9 @@ class _Tally:
 
     def __init__(self):
         self.n = self.correct = self.errors = self.na = self.fallback = self.degr = self.degr_final = 0
-        self.cap = self.cap_final = self.salv = self.forced = self.consec = self.cached = self.trunc = 0
+        self.cap = self.cap_final = self.nt_cap = self.nt_cap_final = 0
+        self.salv = self.forced = self.consec = self.cached = self.trunc = 0
+        self.trunc_nt = self.trunc_max = self.trunc_ctx = 0
         self.sanity = self.sanity_diff = 0
         self.fb_why = {}
         self.last_reason = ""
@@ -340,13 +349,15 @@ class DatasetRun:
             return f"{r.think_tokens:,} thinking tokens, budget {cap:,}{extra}"
         return f"no result after {self.timeout:.0f}s"
 
+    def _no_think_budget(self):
+        nt_cap = getattr(self.cfg, "no_think_budget", NO_THINK_BUDGET)
+        if nt_cap > 0:
+            return min(self.budget, nt_cap) if self.budget > 0 else nt_cap
+        return self.budget
+
     async def _attempt(self, payload, mode, attempts):
         """_ask + a summary line for eval_details_*.jsonl. Stopped replies keep the tail of what the model wrote."""
-        nt_cap = getattr(self.cfg, "no_think_budget", NO_THINK_BUDGET)
-        if mode == "no-think" and nt_cap > 0:
-            cap = min(self.budget, nt_cap) if self.budget > 0 else nt_cap
-        else:
-            cap = self.budget
+        cap = self._no_think_budget() if mode == "no-think" else self.budget
         try:
             r = await self._ask(payload, cap)
         except BenchError as e:
@@ -403,9 +414,10 @@ class DatasetRun:
 
     async def _run_attempts(self, item, payload, attempts):
         """Attempt 1 (thinking as configured), then at most one more: partial-answer salvage, budget forcing, OR the
-        No Thinking retry. -> dict(reply, err, fallback, why, salvaged, forced); `reply` is the one to grade."""
+        No Thinking retry. -> dict(reply, err, fallback, why, salvaged, forced, mode, cap); `reply` is the one to grade."""
         kind = self.spec["kind"]
-        out = {"reply": None, "err": None, "fallback": False, "why": "", "salvaged": False, "forced": False}
+        out = {"reply": None, "err": None, "fallback": False, "why": "", "salvaged": False, "forced": False,
+               "mode": "think", "cap": self.budget}
         try:
             reply = await self._attempt(payload, "think", attempts)
         except BenchError as e:
@@ -418,7 +430,7 @@ class DatasetRun:
         if reply.abort == "budget" and self.can_force:
             forced = await self._force(payload, reply, attempts)
             if forced is not None:
-                out.update(reply=forced, forced=True)
+                out.update(reply=forced, forced=True, mode="forced", cap=0)
                 return out
         if self.can_retry and (reply.abort or reply.finish == "length"):
             out.update(fallback=True, why=reply.abort or "length")          # the only retry: No Thinking
@@ -429,11 +441,11 @@ class DatasetRun:
                 if reply.abort:         # attempt 1 was stopped and attempt 2 failed too: report the newer error.
                     out["err"] = e      # (If attempt 1 was just cut off, keep its reply and grade that.)
             else:
-                out["reply"] = second
-                out["salvaged"] = bool(second.abort) and self._salvageable(kind, item, second)
+                out.update(reply=second, mode="no-think", cap=self._no_think_budget(),
+                           salvaged=bool(second.abort) and self._salvageable(kind, item, second))
         return out
 
-    async def _verdict(self, item, reply, salvaged):
+    async def _verdict(self, item, reply, salvaged, mode="think", cap=None):
         """Grade the chosen reply -> dict(ok, pred, reason, na, trunc, flag, finish, grade_s)."""
         kind, cfg = self.spec["kind"], self.cfg
         v = {"ok": False, "pred": None, "reason": "", "na": False, "trunc": False, "flag": "", "finish": reply.finish,
@@ -442,7 +454,7 @@ class DatasetRun:
             v["finish"] = f"abort:{reply.abort}"
             if not salvaged:                                               # stopped, nothing gradable, no retry left
                 v["flag"] = FAIL_DEGRADATION if reply.abort == "loop" else FAIL_THINK_CAP
-                v["reason"] = f"{v['flag']}: {self._why(reply)}"
+                v["reason"] = f"{v['flag']}: {self._why(reply, cap, mode)}"
                 return v
         elif reply.finish == "length":
             v["trunc"] = True
@@ -486,7 +498,7 @@ class DatasetRun:
                 v = {"ok": False, "pred": None, "reason": f"api error: {err}", "na": False, "trunc": False, "flag": "",
                      "finish": None, "grade_s": 0.0}
             else:
-                v = await self._verdict(item, reply, gen["salvaged"])
+                v = await self._verdict(item, reply, gen["salvaged"], gen["mode"], gen["cap"])
             text = reply.text if reply is not None else ""
             rec = {"model": self.model, "dataset": self.key, "id": item["id"], "correct": bool(v["ok"]), "na": v["na"],
                    "thinking_fallback_used": gen["fallback"], "fallback_why": gen["why"],
@@ -503,6 +515,11 @@ class DatasetRun:
                    "ttfa_s": (attempts[0].get("ttfa") if attempts else None),
                    "stage": self.stage, "concurrency": self.inflight, "cached": False,
                    "attempts": attempts, "response": text[:4000]}
+            if self.spec["kind"] == "code" and text:
+                ep = item["row"]["entry_point"] if self.key == "humaneval" else None
+                code = extract_code(text, ep)
+                if code:
+                    rec["code"] = code
             notes = self._notes(item, attempts, gen["salvaged"], gen["forced"])
             if check is not None:
                 if err is not None:            # the server failed, not the model: keep the cached answer, no verdict
@@ -521,7 +538,8 @@ class DatasetRun:
                                            f", now {fmt(rec['answer'], rec['correct'])}; the new answer is scored"]
             if self.me.cache is not None and qkey:
                 self.me.cache.store(self.model, self.me.fp, qkey, rec,
-                                    budget_free_key(self.cfg, self.key, item, payload))
+                                    budget_free_key(self.cfg, self.key, item, payload),
+                                    response_key(self.cfg, self.key, item, payload, self.budget))
             self._account(rec, notes)
         finally:
             self._grade_slots.release()
@@ -531,18 +549,46 @@ class DatasetRun:
         """A line between the live counter updates (a terminal) or just a line (a log file)."""
         print(("\r" if self.live else "") + "    " + msg + (" " * 12 if self.live else ""), flush=True)
 
+    def _trunc_cause(self, rec):
+        """Which limit cut a truncated reply: 'no_think' (NO_THINK_MAX_TOKENS), 'max_tokens', or 'context'."""
+        attempts = rec.get("attempts") or []
+        last = attempts[-1] if attempts else {}
+        if last.get("mode") == "no-think" or (not attempts and rec.get("thinking_fallback_used")):
+            return "no_think"
+        ptok = rec.get("prompt_tokens") or 0
+        ltok = last.get("tokens") if last.get("tokens") is not None else (rec.get("tokens") or 0)
+        mtok = rec.get("max_tokens") or 0
+        ctx = self.me.ctx or 0
+        if ctx and ptok and (ptok + ltok) >= ctx - 64:
+            return "context"
+        if mtok and ltok >= mtok - 16:
+            return "max_tokens"
+        return "context"
+
     def _account(self, rec, notes=()):
         t = self.tally
+        attempts = rec.get("attempts") or []
         t.fallback += bool(rec.get("thinking_fallback_used"))
         if rec.get("thinking_fallback_used"):
             why = rec.get("fallback_why") or "length"
             t.fb_why[why] = t.fb_why.get(why, 0) + 1
         t.degr += bool(rec.get("degraded"))
-        t.cap += bool(rec.get("capped"))
+        if attempts:
+            think_cap = any(a.get("end") == "budget" and a.get("mode") != "no-think" for a in attempts)
+            nt_cap = any(a.get("end") == "budget" and a.get("mode") == "no-think" for a in attempts)
+            last_nt_cap = attempts[-1].get("mode") == "no-think" and attempts[-1].get("end") == "budget"
+        else:
+            think_cap, nt_cap, last_nt_cap = bool(rec.get("capped")), False, False
+        t.cap += think_cap
+        t.nt_cap += nt_cap
         t.salv += bool(rec.get("salvaged"))
         t.forced += bool(rec.get("forced"))
         t.degr_final += rec.get("flag") == FAIL_DEGRADATION
-        t.cap_final += rec.get("flag") == FAIL_THINK_CAP
+        if rec.get("flag") == FAIL_THINK_CAP:
+            if last_nt_cap:
+                t.nt_cap_final += 1
+            else:
+                t.cap_final += 1
         t.cached += bool(rec.get("cached"))
         for note in notes:
             self._say(note)
@@ -552,7 +598,15 @@ class DatasetRun:
             t.last_reason = rec.get("reason", "")
         else:
             t.consec = 0
-            t.trunc += bool(rec.get("trunc"))
+            if rec.get("trunc"):
+                t.trunc += 1
+                cause = self._trunc_cause(rec)
+                if cause == "no_think":
+                    t.trunc_nt += 1
+                elif cause == "max_tokens":
+                    t.trunc_max += 1
+                else:
+                    t.trunc_ctx += 1
         t.n += 1
         t.na += bool(rec.get("na"))
         t.correct += bool(rec.get("correct"))
@@ -603,6 +657,35 @@ class DatasetRun:
                         payload.get("max_tokens"))
                     if hit is not None:
                         self._budget_reused = getattr(self, "_budget_reused", 0) + 1
+                if hit is None and not me.refresh and self.key == "livecodebench" and grader_version(self.key) == "2.1.1":
+                    # Specific to the LCB 2.1.0 -> 2.1.1 float-tolerance widening (1e-6 -> 1e-5): carry over passes
+                    # and non-'wrong answer' failures unchanged; re-grade 'wrong answer' records locally.
+                    old_q = (question_key(cfg, self.key, item, payload, self.budget, grader="2.1.0"),)
+                    old_a = (budget_free_key(cfg, self.key, item, payload, grader="2.1.0"),)
+                    prior = me.cache.lookup_prior_grader(self.model, me.fp, old_q, old_a,
+                                                         self.budget, payload.get("max_tokens"))
+                    if prior is not None:
+                        action, text = lcb_210_to_211_action(prior)
+                        rkey = response_key(cfg, self.key, item, payload, self.budget)
+                        akey = budget_free_key(cfg, self.key, item, payload)
+                        if action == "carry":
+                            me.cache.store(self.model, me.fp, qkey, prior, akey, rkey)
+                            hit = prior
+                        elif action == "carry_cut":
+                            prior["regrade_note"] = text
+                            me.cache.store(self.model, me.fp, qkey, prior, akey, rkey)
+                            hit = prior
+                        elif action == "regrade":
+                            t_g = now()
+                            try:
+                                ok, pred, why = await asyncio.get_running_loop().run_in_executor(
+                                    self.me.pool, grade_item, cfg, self.key, item, text, prior.get("finish"))
+                            except Exception as e:
+                                ok, pred, why = False, None, f"grader error: {e.__class__.__name__}: {e}"
+                            prior.update(correct=bool(ok), answer=pred, reason=why, grade_s=round(now() - t_g, 3))
+                            me.cache.store(self.model, me.fp, qkey, prior, akey, rkey)
+                            self._regraded = getattr(self, "_regraded", 0) + 1
+                            hit = prior
                 if hit is not None:
                     hit.pop("sanity", None)              # a verdict from an earlier run is not this run's check
                     hit.pop("sanity_cached", None)
@@ -661,7 +744,9 @@ class DatasetRun:
               + (f"  [{t.na} N/A]" if t.na else "") + f"  ({fmt_hms(wall)})"
               + (f"  x{self.inflight} parallel" if self.inflight > 1 else "")
               + (f"  [{t.cached} from cache" + (f", {self._budget_reused} asked under another thinking budget"
-                                                     if getattr(self, "_budget_reused", 0) else "") + "]"
+                                                     if getattr(self, "_budget_reused", 0) else "")
+                                              + (f", {self._regraded} re-graded"
+                                                 if getattr(self, "_regraded", 0) else "") + "]"
                  if t.cached else "")
               + (f"  [sanity: {t.sanity} re-asked, {t.sanity_diff} different]" if t.sanity else "")
               + (" " * 12 if self.live else ""))
@@ -686,6 +771,11 @@ class DatasetRun:
         if t.cap:
             print(f"    [info] {FAIL_THINK_CAP}: {t.cap} question(s) used more than the thinking budget of "
                   f"{self.budget:,} tokens ({t.cap - t.cap_final} recovered, {t.cap_final} counted as wrong)")
+        if t.nt_cap:
+            nt_b = self._no_think_budget()
+            print(f"    [info] {FAIL_THINK_CAP} (no-think retry): {t.nt_cap} question(s) used more than the no-think "
+                  f"budget of {nt_b:,} tokens (model ignores enable_thinking=false; "
+                  f"{t.nt_cap - t.nt_cap_final} recovered, {t.nt_cap_final} counted as wrong)")
         if t.forced:
             print(f"    [info] {t.forced} question(s) were answered by budget forcing (thinking closed at the cap)")
         if t.salv:
@@ -710,10 +800,21 @@ class DatasetRun:
             print(f"    [warn] {100 * t.cap / n:.0f}% of the questions exceeded the thinking budget. Raise EVAL_THINK_BUDGET "
                   "if you want long reasoning to count, or accept the cap as part of the score.")
         if t.trunc / n > 0.25:
-            print(f"    [warn] {100 * t.trunc / n:.0f}% of replies were cut off at the token limit"
-                  + (" even with thinking disabled" if self.can_retry else "")
-                  + ". The model's context size (-c) is probably too small for this dataset"
-                  + (" (without --kv-unified, --parallel N divides it between the slots)." if self.inflight > 1 else "."))
+            pct = 100 * t.trunc / n
+            if t.trunc_nt >= t.trunc_ctx and t.trunc_nt >= t.trunc_max:
+                nt_max = getattr(cfg, "no_think_max_tokens", NO_THINK_MAX_TOKENS)
+                print(f"    [warn] {pct:.0f}% of replies were cut off at NO_THINK_MAX_TOKENS ({nt_max:,}) on the "
+                      "No-Thinking retry (the model may still be reasoning in plain text; raise NO_THINK_MAX_TOKENS "
+                      "if needed).")
+            elif t.trunc_max > t.trunc_ctx:
+                print(f"    [warn] {pct:.0f}% of replies were cut off at the dynamic max_tokens limit "
+                      "(raise EVAL_MAX_TOKENS_CODE / EVAL_MAX_TOKENS_QA or EVAL_THINK_BUDGET if needed).")
+            else:
+                print(f"    [warn] {pct:.0f}% of replies were cut off at the context limit"
+                      + (" even with thinking disabled" if self.can_retry else "")
+                      + ". The model's context size (-c) is probably too small for this dataset"
+                      + (" (without --kv-unified, --parallel N divides it between the slots)."
+                         if self.inflight > 1 and self.me.kv_unified is not True else "."))
 
 
 # --------------------------------------------------------------------------- #
