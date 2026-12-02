@@ -13,6 +13,9 @@ Fixes and safeguards from the first full v2.4.1 server run (`20261201_100249`, 1
 * `modelinfo.collect()` now computes `_gguf_identity` while `/proc/<pid>/root/...` is still alive during the speed phase, so `model_fingerprint()` keeps a strong file-hash fingerprint in the eval phase even after llama-swap unloads that process.
 * **Automatic migration:** when a model gets a strong fingerprint and its strong cache file does not exist yet, `ResultCache.migrate()` checks for the old weak-fingerprint file (`file=None`), **copies** (never moves) its records into the strong file, and logs one line per model. Clean 1-attempt answers (`stop` / `tool_calls`) then hit immediately via `budget_free_key`, avoiding a multi-hour full cache miss on upgrade; records that used a `no-think` retry miss intentionally and are re-asked under the new caps.
 
+### ⚡ 90k (`92160`) prefill test length (`PREFILL_CTX_TESTS`)
+* Added `92160` (`"90k"`) as a supported `PREFILL_CTX_TESTS` slot (`prefill_90k_tps`), so 90k-context models (e.g. GLM-4.7, Nemotron-Lightning, Qwen3.8 at `-c 92160`) get a prefill figure above 64k. When `LONGCTX_LENGTHS` also includes `92160`, the 90k prefill speed is taken from the long-context test's first cold 90k prompt (just like 128k), with no extra request. Appended `prefill_90k_tps` at the end of the CSV header (`FIELDS`), added it to `results.json` (`context`) and the dashboard table/chart, with **no scoring change**.
+
 ### 🔧 Fixes
 * **Truncated `[note]` line:** `scoring.agent_notes()` now splits on `"; "` only outside parentheses, fixing the v2.4 regression that printed `[note] each model on those its context fits)`.
 * **Long-context models ignoring `enable_thinking=false`:** `evals/longctx.py` now remembers per model once trial 0 triggers the 400 → 4,096 thinking retry, skipping wasted 400-token first attempts on all remaining trials and lengths and logging the note once per model instead of once per length.
