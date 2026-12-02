@@ -13,6 +13,10 @@ For every model on your server selected it measures generation speed (Technical 
 After the speed tests it runs dataset evaluations that grade knowledge, math, coding, tool calling and long-context retrieval, then ranks the models for real use on that machine and builds a self-contained interactive dashboard. Different tests can be enabled and disabled. (Refer to Credits and datasets) A Full test would take hours and days across multiple models at once.
 To manage this time efficiently, the suite uses three core mechanisms: **Evaluation Profiles**, **The Funnel**, and **Cached Results**.
 
+<a href="./assets/a1.png" target="_blank">
+  <img src="./assets/a1.png" alt="5070 16GB Benchmark Result" width="100%" />
+</a>
+
 1. **Evaluation Profiles & Margins of Error**
 Fixed evaluation profiles determine how many rows (questions) are tested per benchmark, directly controlling the statistical margin of error:
 * Smaller profiles (test, quick, basic): Run very quickly with fewer questions, resulting in a higher margin of error (e.g., $\pm20\%$ to $\pm40\%$). These are ideal for rapid sanity checks.
