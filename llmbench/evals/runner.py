@@ -50,7 +50,8 @@ from ..pause import CONTROL, PauseRestart
 from ..config import (AUTO_BUDGET, EVAL_SPECS, FALLBACK_TOKENS, eval_temperature_for, funnel_stages, rows_for, sampling_label,
                       stage_rows, temperature_label, think_budget, think_budget_label, think_budget_basis)
 from .answers import extract_choice, strip_think
-from .cache import ResultCache, SanityCheck, budget_free_key, model_fingerprint, question_key, same_answer
+from .cache import (ResultCache, SanityCheck, budget_free_key, model_fingerprint, question_key, same_answer,
+                    weak_model_fingerprint)
 from .funnel import gate
 from .grading import grade_item
 from .longctx import run_longctx
@@ -878,8 +879,15 @@ class EvalPhase:
             r["parallel"] = props["total_slots"]
         fp = None
         if self.cache is not None:
-            fp, strong = model_fingerprint(r, props, self.hardware or cfg.hw_gpu)
-            if not strong and not self._fp_warned:
+            hw = self.hardware or cfg.hw_gpu
+            fp, strong = model_fingerprint(r, props, hw)
+            if strong:
+                weak_fp = weak_model_fingerprint(r, props, hw)
+                n = self.cache.migrate(model, weak_fp, fp)
+                if n:
+                    print(f"    [info] result cache: migrated {n} cached answer(s) to strong file-hash fingerprint "
+                          f"({weak_fp} -> {fp})")
+            elif not self._fp_warned:
                 self._fp_warned = True
                 print("    [info] result cache: model file not readable from here, so cached answers are matched on "
                       "the server's report (path, ctx, build, template) rather than the file's own hash")

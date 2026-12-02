@@ -74,16 +74,24 @@ def normalise_argv(argv):
     return out
 
 
-def model_fingerprint(r, props, hardware):
-    """-> (hex digest, strong: bool). `r` is the result row (it may carry _gguf_path / _launch_argv from modelinfo)."""
+def _fingerprint_parts(r, props, hardware, ident):
     props = props or {}
-    ident = file_identity(r["_gguf_path"]) if r.get("_gguf_path") else None
-    parts = {"model": r["model"], "file": ident, "argv": normalise_argv(r.get("_launch_argv")),
-             "build": props.get("build_info"), "n_ctx": (props.get("default_generation_settings") or {}).get("n_ctx"),
-             "slots": props.get("total_slots"), "model_path": props.get("model_path"),
-             "template": hashlib.sha256((props.get("chat_template") or "").encode()).hexdigest()[:16],
-             "hardware": hardware or ""}
-    return _sha(parts)[:24], ident is not None
+    return {"model": r["model"], "file": ident, "argv": normalise_argv(r.get("_launch_argv")),
+            "build": props.get("build_info"), "n_ctx": (props.get("default_generation_settings") or {}).get("n_ctx"),
+            "slots": props.get("total_slots"), "model_path": props.get("model_path"),
+            "template": hashlib.sha256((props.get("chat_template") or "").encode()).hexdigest()[:16],
+            "hardware": hardware or ""}
+
+
+def model_fingerprint(r, props, hardware):
+    """-> (hex digest, strong: bool). `r` is the result row (it may carry _gguf_identity / _gguf_path / _launch_argv)."""
+    ident = r.get("_gguf_identity") or (file_identity(r["_gguf_path"]) if r.get("_gguf_path") else None)
+    return _sha(_fingerprint_parts(r, props, hardware, ident))[:24], ident is not None
+
+
+def weak_model_fingerprint(r, props, hardware):
+    """The fingerprint `model_fingerprint()` produces with file=None (for one-time weak -> strong cache migration)."""
+    return _sha(_fingerprint_parts(r, props, hardware, None))[:24]
 
 
 def question_key(cfg, key, item, payload, think_budget):
@@ -214,6 +222,24 @@ class ResultCache:
     def count(self, model, fp):
         with self._lock:
             return len(self._load(model, fp))
+
+    def migrate(self, model, old_fp, new_fp):
+        """One-time weak -> strong migration: copy records from `old_fp` into `new_fp` when `new_fp` has no cache file
+        yet and `old_fp` does. Leaves `old_fp` untouched (copy, never move). Returns the number of records copied."""
+        if not old_fp or not new_fp or old_fp == new_fp:
+            return 0
+        with self._lock:
+            dst, src = self._path(model, new_fp), self._path(model, old_fp)
+            if dst.exists() or not src.exists():
+                return 0
+            lines = [ln for ln in src.read_text(encoding="utf-8").splitlines() if ln.strip()]
+            if not lines:
+                return 0
+            self.root.mkdir(parents=True, exist_ok=True)
+            dst.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            self._mem.pop(new_fp, None)
+            self._alt.pop(new_fp, None)
+            return len(lines)
 
 
 def same_answer(kind, fresh, cached):

@@ -130,6 +130,10 @@ def collect(cfg, session, host, model, r, strata, warned):
                   "Run as root (reads it through /proc/<pid>/root) or set GGUF_PATH_MAP=/container/path=/host/path")
         return
     r["_gguf_path"] = real                      # for the result-cache fingerprint (never exported)
+    from .evals.cache import file_identity
+    ident = file_identity(real)
+    if ident:
+        r["_gguf_identity"] = ident             # computed while /proc/<pid>/root is alive (eval phase runs after unload)
     try:
         if real not in _CACHE:
             _CACHE[real] = inspect(real)
