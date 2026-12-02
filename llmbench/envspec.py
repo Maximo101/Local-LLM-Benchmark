@@ -157,7 +157,8 @@ class Entry:
         return re.compile("^" + re.sub(r"<[A-Z]+>", "[A-Z0-9_]+?", self.key) + "$")
 
 
-def parse_example(path=EXAMPLE_PATH) -> list[Entry]:
+def parse_example(path=None) -> list[Entry]:
+    path = EXAMPLE_PATH if path is None else path
     entries: list[Entry] = []
     part, part_title, section = 0, "", ""
     last = None
@@ -384,7 +385,8 @@ def _value_problem(value, kind, key=None):
     return None
 
 
-def check_env(env_path=None, example_path=EXAMPLE_PATH, environ=None) -> EnvReport:
+def check_env(env_path=None, example_path=None, environ=None) -> EnvReport:
+    example_path = EXAMPLE_PATH if example_path is None else example_path
     env_path = Path(env_path) if env_path else SCRIPT_DIR / ".env"
     environ = os.environ if environ is None else environ
     rep = EnvReport(env_path=env_path, example_path=Path(example_path))

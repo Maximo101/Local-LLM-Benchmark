@@ -713,7 +713,12 @@ class Handler(BaseHTTPRequestHandler):
         if p == "/":
             return self._send(200, PAGE.read_bytes(), "text/html", page=True)
         if p == "/api/state":
-            return self._send(200, self.server.state())
+            try:
+                return self._send(200, self.server.state())
+            except FileNotFoundError as e:
+                if Path(e.filename or "").name == ".env.example" or not envspec.EXAMPLE_PATH.is_file():
+                    return self._err(500, "'.env.example' not found next to benchmark.py – copy it from the repo")
+                return self._err(500, str(e))
         if p == "/api/run":
             return self._send(200, run_state())
         if p == "/api/log":

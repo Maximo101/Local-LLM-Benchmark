@@ -497,10 +497,23 @@ def _fill_agent_scores_core(results, cfg):
         r.pop("_se", None)
 
 
+def _top_level_note(text):
+    """Return the suffix after the first '; ' outside parentheses, or None."""
+    depth = 0
+    for i, ch in enumerate(text):
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth = max(0, depth - 1)
+        elif depth == 0 and text[i:i + 2] == "; ":
+            return text[i + 2:]
+    return None
+
+
 def agent_notes(results):
     """Run-level notes about the Agent score worth printing once (e.g. long-ctx left out of the composite)."""
     texts = {r.get("agent_basis") for r in results if r.get("agent_basis")}
-    return sorted(t.split("; ", 1)[1] for t in texts if "; " in t)
+    return sorted(n for t in texts if (n := _top_level_note(t)))
 
 
 def vram_fit(pct, cfg):

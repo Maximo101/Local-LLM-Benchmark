@@ -339,17 +339,20 @@ class Controller:
     def _report(self, t0):
         t = time.monotonic()
         status.update(pause_temp=self.temp)
-        if t - self._last_report >= REPORT_S:
+        elapsed = now() - t0
+        step = REPORT_S * (10 if elapsed >= 30 * REPORT_S else 5 if elapsed >= 5 * REPORT_S else 1)
+        if t - self._last_report >= step:
             self._last_report = t
             hot = f", GPU {self.temp:.0f} C" if self.temp is not None else ""
-            print(f"[pause] still paused ({_mins(now() - t0)}{hot})", flush=True)
+            print(f"[pause] still paused ({_mins(elapsed)}{hot})", flush=True)
 
     def _end(self, t0):
         dt = now() - t0
         self.paused_s += dt
         with contextlib.suppress(OSError):
             pause_path(self.output_dir, self.stamp).unlink()
-        status.update(force=True, paused=False, pause_reason=None, pause_restart=None, pause_temp=None)
+        status.update(force=True, paused=False, pause_reason=None, pause_since=None, pause_restart=None,
+                      pause_temp=None)
         print(f"[pause] carrying on after {_mins(dt)}"
               + (f": starting again from the beginning: {self.discarding}" if self.discarding else ""), flush=True)
         self.discarding = None

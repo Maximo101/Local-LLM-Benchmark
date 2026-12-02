@@ -168,6 +168,7 @@ def run_longctx(cfg, session, r, ctx, sink=None):
         notes.append(msg)
     tpw = haystack_tpw(r.get("tok_per_word"))
     t_all = now()
+    think_room = False          # once a model ignores enable_thinking=false, skip the wasted 400-token first attempt
     for n in cfg.longctx_lengths:
         label = LONGCTX_SLOTS[n]
         if ctx and n > ctx:
@@ -184,14 +185,15 @@ def run_longctx(cfg, session, r, ctx, sink=None):
         pass_pct = getattr(cfg, "agent_ctx_pass_pct", 75.0)
         timeout = max(cfg.eval_timeout, n / 100 + 120)
         scores, toks, cached, t0 = [], [], [], now()
-        first, retried = None, False
+        first = None
         for attempt in range(2):            # one rebuild if the server still says the prompt is too long
             # v2.4: the needles of the borderline questions are always in the document, so it is the same document
             # whether or not they are asked.
             doc, needles, decoys = build_haystack(target, tpw, (trials + extra) * keys, f"{cfg.eval_seed}:{n}")
             names = list(needles)
             try:
-                first = _ask(cfg, session, model, doc + question(names[:keys]), timeout)
+                first = _ask(cfg, session, model, doc + question(names[:keys]), timeout,
+                             THINKING_RETRY_TOKENS if think_room else None)
                 CONTROL.checkpoint()
                 break
             except BenchError as e:
@@ -211,8 +213,9 @@ def run_longctx(cfg, session, r, ctx, sink=None):
             asked = {k: needles[k] for k in ask_names}
             others = {**decoys, **{k: v for k, v in needles.items() if k not in asked}}
             try:
-                text, used, timings = first if trial == 0 else _ask(cfg, session, model, doc + question(ask_names),
-                                                                    timeout)
+                text, used, timings = (first if trial == 0 else
+                                       _ask(cfg, session, model, doc + question(ask_names), timeout,
+                                            THINKING_RETRY_TOKENS if think_room else None))
             except BenchError as e:
                 notes.append(f"{label}: {e}")
                 break
@@ -236,22 +239,19 @@ def run_longctx(cfg, session, r, ctx, sink=None):
             if timings.get("cache_n") is not None:
                 cached.append(timings["cache_n"])
             if timings.get("thinking_retry"):
-                retried = True
+                think_room = True
             s = score_reply(text, asked, others)
             scores.append(s)
             if sink:
                 sink({"model": model, "dataset": "longctx", "id": f"longctx-{label}-{trial}", "correct": s == 1.0,
                       "score": s, "prompt_tokens": used, "cache_n": timings.get("cache_n"), "asked": asked,
-                      "thinking_retry": bool(timings.get("thinking_retry")), "response": text[:1000]})
+                      "thinking_retry": bool(timings.get("thinking_retry") or think_room), "response": text[:1000]})
             trial += 1
             if trial == trials and extra and not probed and borderline(round(sum(scores) * keys), len(scores) * keys,
                                                                        pass_pct):
                 probed = True
                 notes.append(f"{label}: {round(sum(scores) * keys)}/{len(scores) * keys} is within one code of "
                              f"{pass_pct:g}%, asked {extra * keys} more")
-        if retried:
-            notes.append(f"{label}: thinking used the whole 400-token reply, asked again with "
-                         f"{THINKING_RETRY_TOKENS:,} tokens (the model ignores enable_thinking=false)")
         if scores:
             r[f"longctx_{label}_pct"] = 100 * avg(scores)
             r[f"longctx_{label}_n"] = len(scores) * keys
@@ -259,6 +259,9 @@ def run_longctx(cfg, session, r, ctx, sink=None):
             reuse = f", prefix reused {max(cached) / 1024:.0f}k" if cached and max(cached) > 1024 else ""
             print(f"    Long-ctx   {label:<4} {100 * avg(scores):5.1f}%  ({len(scores)} x {keys} keys, {k}, "
                   f"{now() - t0:.0f}s, KV {r.get('kv_type') or '?'}{reuse})")
+    if think_room:
+        notes.append(f"thinking used the whole 400-token reply, asked again with {THINKING_RETRY_TOKENS:,} tokens "
+                     "(the model ignores enable_thinking=false)")
     add_time(r, "longctx", now() - t_all)
     r["longctx_note"] = "; ".join(notes) or None
     if notes:
