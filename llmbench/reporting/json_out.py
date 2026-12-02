@@ -186,6 +186,7 @@ def build_report(results, cfg, info):
                         "think_budget_pct": cfg.eval_think_budget_pct if cfg.eval_think_budget == AUTO_BUDGET else None,
                         "think_budget_min": cfg.eval_think_budget_min if cfg.eval_think_budget == AUTO_BUDGET else None,
                         "think_budget_max_pct": cfg.eval_think_budget_max_pct if cfg.eval_think_budget == AUTO_BUDGET else None,
+                        "no_think_budget": cfg.no_think_budget, "no_think_max_tokens": cfg.no_think_max_tokens,
                         "loop_abort": cfg.eval_loop_abort, "salvage": cfg.eval_salvage,
                         "think_budgets": cfg.eval_think_budgets or None, "budget_forcing": cfg.eval_budget_forcing,
                         "sq_basis": next((r.get("eval_sec_basis") for r in results if r.get("eval_sec_basis")), None),

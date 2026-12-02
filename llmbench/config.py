@@ -442,6 +442,8 @@ class Config:
     eval_think_budget_pct: float = 25.0     # EVAL_THINK_BUDGET_PCT: the share of the model's context that "auto" gives to thinking
     eval_think_budget_min: int = THINK_AUTO_FLOOR           # EVAL_THINK_BUDGET_MIN: floor of "auto", in tokens
     eval_think_budget_max_pct: float = THINK_AUTO_MAX_PCT   # EVAL_THINK_BUDGET_MAX_PCT: ceiling of "auto", as a share of the context
+    no_think_budget: int = 1024             # NO_THINK_BUDGET: max thinking tokens on a No-Thinking retry (0 = unlimited)
+    no_think_max_tokens: int = 8192         # NO_THINK_MAX_TOKENS: max reply tokens on a No-Thinking retry (0 = attempt 1 limit)
     eval_loop_abort: bool = True            # EVAL_LOOP_ABORT: stop a reply that falls into a repetition loop
     eval_salvage: bool = True               # EVAL_SALVAGE: grade the visible answer of a stopped reply if it has one
     # --- v2.2: what decides VRAM, deployed context, decisive evals, budgets ---
@@ -843,6 +845,8 @@ def load_config() -> Config:
         eval_think_budget_pct=think_pct,
         eval_think_budget_min=think_min,
         eval_think_budget_max_pct=think_max_pct,
+        no_think_budget=max(0, _env("NO_THINK_BUDGET", 1024, int)),
+        no_think_max_tokens=max(0, _env("NO_THINK_MAX_TOKENS", 8192, int)),
         eval_loop_abort=_env("EVAL_LOOP_ABORT", True, bool),
         eval_salvage=_env("EVAL_SALVAGE", True, bool),
         gguf_inspect=_env("GGUF_INSPECT", True, bool),

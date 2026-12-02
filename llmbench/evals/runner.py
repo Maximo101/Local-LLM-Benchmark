@@ -86,12 +86,19 @@ def tokens_label(v):
     return str(v) if v else "dynamic"
 
 
-def no_thinking(payload):
+NO_THINK_BUDGET = 1024      # default thinking-token cap on a "no-think" retry (NO_THINK_BUDGET)
+NO_THINK_MAX_TOKENS = 8192  # default max_tokens cap on a "no-think" retry (NO_THINK_MAX_TOKENS)
+
+
+def no_thinking(payload, max_tokens=0):
     """A COPY of `payload` with thinking switched off (Qwen3-style chat template kwarg), merged with any
     chat_template_kwargs already in the payload. The original is never modified, so the switch cannot leak
-    into the next question's first attempt."""
+    into the next question's first attempt. When `max_tokens > 0`, caps payload['max_tokens'] to it."""
     p = dict(payload)
     p["chat_template_kwargs"] = {**(payload.get("chat_template_kwargs") or {}), "enable_thinking": False}
+    if max_tokens and max_tokens > 0:
+        cur = p.get("max_tokens")
+        p["max_tokens"] = min(cur, max_tokens) if cur else max_tokens
     return p
 
 
@@ -295,7 +302,7 @@ class DatasetRun:
         p["stream"] = self.stream                                # EVAL_EXTRA_BODY must not switch the reader's mode
         return p
 
-    async def _ask(self, payload):
+    async def _ask(self, payload, think_cap=None):
         """One chat request -> Reply. A timeout is returned as abort="timeout" (with any partial text); every other
         failure raises BenchError."""
         t0 = now()
@@ -313,7 +320,7 @@ class DatasetRun:
             return Reply(text=text, finish=ch.get("finish_reason"), tokens=int(usage.get("completion_tokens") or 0),
                          seconds=now() - t0, reasoning=msg.get("reasoning_content") or "",
                          prompt_tokens=usage.get("prompt_tokens"))
-        guard = StreamGuard(self.budget, self.cfg.eval_loop_abort)
+        guard = StreamGuard(self.budget if think_cap is None else think_cap, self.cfg.eval_loop_abort)
         try:
             res = await self.me.transport.stream(payload, self.timeout, guard)
         except asyncio.CancelledError:
@@ -323,17 +330,24 @@ class DatasetRun:
                      loop=res.loop, tail=res.tail if res.abort else "", think_tokens=res.think_tokens,
                      reasoning=res.reasoning, prompt_tokens=res.prompt_tokens, ttft=res.ttft, ttfa=res.ttfa)
 
-    def _why(self, r):
+    def _why(self, r, budget=None, mode=None):
         if r.abort == "loop":
             return f"repetition loop ({r.loop.detail})" if r.loop else "repetition loop"
         if r.abort == "budget":
-            return f"{r.think_tokens:,} thinking tokens, budget {self.budget:,}"
+            cap = self.budget if budget is None else budget
+            extra = " (no-think retry; model ignores enable_thinking=false)" if mode == "no-think" else ""
+            return f"{r.think_tokens:,} thinking tokens, budget {cap:,}{extra}"
         return f"no result after {self.timeout:.0f}s"
 
     async def _attempt(self, payload, mode, attempts):
         """_ask + a summary line for eval_details_*.jsonl. Stopped replies keep the tail of what the model wrote."""
+        nt_cap = getattr(self.cfg, "no_think_budget", NO_THINK_BUDGET)
+        if mode == "no-think" and nt_cap > 0:
+            cap = min(self.budget, nt_cap) if self.budget > 0 else nt_cap
+        else:
+            cap = self.budget
         try:
-            r = await self._ask(payload)
+            r = await self._ask(payload, cap)
         except BenchError as e:
             attempts.append({"mode": mode, "end": "error", "detail": str(e)})
             raise
@@ -344,7 +358,7 @@ class DatasetRun:
         if r.ttfa is not None:
             a["ttfa"] = round(r.ttfa, 3)
         if r.abort:
-            a["detail"], a["tail"] = self._why(r), r.tail
+            a["detail"], a["tail"] = self._why(r, cap, mode), r.tail
         attempts.append(a)
         return r
 
@@ -408,7 +422,8 @@ class DatasetRun:
         if self.can_retry and (reply.abort or reply.finish == "length"):
             out.update(fallback=True, why=reply.abort or "length")          # the only retry: No Thinking
             try:
-                second = await self._attempt(no_thinking(payload), "no-think", attempts)
+                nt_max = getattr(self.cfg, "no_think_max_tokens", NO_THINK_MAX_TOKENS)
+                second = await self._attempt(no_thinking(payload, nt_max), "no-think", attempts)
             except BenchError as e:
                 if reply.abort:         # attempt 1 was stopped and attempt 2 failed too: report the newer error.
                     out["err"] = e      # (If attempt 1 was just cut off, keep its reply and grade that.)

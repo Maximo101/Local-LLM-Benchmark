@@ -91,7 +91,9 @@ def question_key(cfg, key, item, payload, think_budget):
     settings = {"budget": think_budget, "loop": cfg.eval_loop_abort, "salvage": cfg.eval_salvage,
                 "retry": cfg.eval_retry_on_length, "stream": cfg.eval_stream, "forcing": cfg.eval_budget_forcing,
                 "strict": cfg.eval_toolcall_strict, "lcb_tests": cfg.eval_lcb_max_tests,
-                "code_timeout": cfg.eval_code_timeout, "grader": GRADER_VERSION}
+                "code_timeout": cfg.eval_code_timeout, "grader": GRADER_VERSION,
+                "no_think_budget": getattr(cfg, "no_think_budget", 1024),
+                "no_think_max_tokens": getattr(cfg, "no_think_max_tokens", 8192)}
     return _sha({"dataset": key, "id": item["id"], "body": body, "settings": settings})
 
 
