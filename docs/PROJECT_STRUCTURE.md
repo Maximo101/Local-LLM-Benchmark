@@ -157,6 +157,7 @@ a run JSON use `tool.version`, never `tool.name`.
 
 **Evaluation (`evals/`)**
 - `datasets.py`: load/sample HF datasets, prompt builders, `build_items`, `download_datasets`.
+- `lcb_exclude.py`: maintained LiveCodeBench skip list (interactive / multi-answer problems dropped after sampling).
 - `runner.py`: `EvalPhase`, `ModelEval`, `DatasetRun` (async orchestration, retries, outage re-ask, aggregation;
   writes `eval_details_<stamp>.jsonl`). Start at `EvalPhase.run` and `_model_stage`.
 - `transport.py`: aiohttp / thread chat.
@@ -280,7 +281,7 @@ Helpers other tests import: `test_pipeline.run_cli`, `test_v21.server`.
 | Changing | Look at |
 | --- | --- |
 | scoring, agent, depth, long-ctx basis | `test_units.py`, `test_v23_agent.py`, `test_v23_depth.py`, `test_v24.py` |
-| evals, streaming, cache, think budget | `test_pipeline.py`, `test_streaming.py`, `test_think_budget.py`, `test_v21.py`, `test_v22.py`, `test_v236_runner.py`, `test_v237.py` |
+| evals, streaming, cache, think budget | `test_pipeline.py`, `test_streaming.py`, `test_think_budget.py`, `test_v21.py`, `test_v22.py`, `test_v236_runner.py`, `test_v237.py`, `test_v242_fixes.py` |
 | funnel, tool calling, accuracy charts | `test_v233.py`, `test_v236_tools_funnel_charts.py` |
 | `--compare`, sanity check | `test_cache_compare.py` |
 | `--rescore`, `--forget-run`, `--estimate` | `test_v24.py` |
