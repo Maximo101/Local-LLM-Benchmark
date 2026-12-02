@@ -91,7 +91,7 @@ def num_eq(u, v):
         fu, fv = float(u), float(v)
     except ValueError:
         return False
-    return abs(fu - fv) <= 1e-6 * max(1.0, abs(fv))
+    return abs(fu - fv) <= 1e-5 * max(1.0, abs(fv))
 
 
 def same_text(out, exp):
@@ -110,7 +110,7 @@ def same_text(out, exp):
 
 def json_eq(a, b):
     if isinstance(a, (int, float)) and isinstance(b, (int, float)) and not isinstance(a, bool) and not isinstance(b, bool):
-        return abs(a - b) <= 1e-6 * max(1.0, abs(b))
+        return abs(a - b) <= 1e-5 * max(1.0, abs(b))
     if isinstance(a, list) and isinstance(b, list):
         return len(a) == len(b) and all(json_eq(x, y) for x, y in zip(a, b))
     if isinstance(a, dict) and isinstance(b, dict):

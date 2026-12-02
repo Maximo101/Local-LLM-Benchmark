@@ -27,7 +27,15 @@ import re
 import threading
 from pathlib import Path
 
-GRADER_VERSION = "2.1.0"        # NOT the tool version; bump only when answer extraction / grading / the question prompts change
+GRADER_VERSION = "2.1.0"        # NOT the tool version; bump only when global answer extraction / grading / prompts change
+DATASET_GRADER_VERSION: dict[str, str] = {
+    "livecodebench": "2.1.1",   # float tolerance 1e-6 -> 1e-5 in sandbox_runner (LeetCode 1e-5 spec; fixes 3763)
+}
+
+
+def grader_version(key=None):
+    """Per-dataset grader version so a single-dataset grading fix never invalidates other datasets' caches."""
+    return DATASET_GRADER_VERSION.get(key, GRADER_VERSION)
 
 _DROP_FLAGS = {"--port", "--host", "-t", "--threads", "-tb", "--threads-batch", "--api-key", "--api-key-file",
                "--log-file", "--metrics", "--slots", "--props", "--alias", "-a", "--timeout", "-to", "--verbose",
@@ -94,25 +102,38 @@ def weak_model_fingerprint(r, props, hardware):
     return _sha(_fingerprint_parts(r, props, hardware, None))[:24]
 
 
-def question_key(cfg, key, item, payload, think_budget):
+def question_key(cfg, key, item, payload, think_budget, grader=None):
     body = {k: v for k, v in payload.items() if k not in ("model", "stream", "stream_options")}
     settings = {"budget": think_budget, "loop": cfg.eval_loop_abort, "salvage": cfg.eval_salvage,
                 "retry": cfg.eval_retry_on_length, "stream": cfg.eval_stream, "forcing": cfg.eval_budget_forcing,
                 "strict": cfg.eval_toolcall_strict, "lcb_tests": cfg.eval_lcb_max_tests,
-                "code_timeout": cfg.eval_code_timeout, "grader": GRADER_VERSION,
+                "code_timeout": cfg.eval_code_timeout, "grader": grader_version(key) if grader is None else grader,
                 "no_think_budget": getattr(cfg, "no_think_budget", 1024),
                 "no_think_max_tokens": getattr(cfg, "no_think_max_tokens", 8192)}
     return _sha({"dataset": key, "id": item["id"], "body": body, "settings": settings})
 
 
-def budget_free_key(cfg, key, item, payload):
+def response_key(cfg, key, item, payload, think_budget):
+    """question_key() without the grader version: lets a grader-only change re-grade stored responses instead of
+    re-asking the model."""
+    body = {k: v for k, v in payload.items() if k not in ("model", "stream", "stream_options")}
+    settings = {"budget": think_budget, "loop": cfg.eval_loop_abort, "salvage": cfg.eval_salvage,
+                "retry": cfg.eval_retry_on_length, "stream": cfg.eval_stream, "forcing": cfg.eval_budget_forcing,
+                "strict": cfg.eval_toolcall_strict, "lcb_tests": cfg.eval_lcb_max_tests,
+                "code_timeout": cfg.eval_code_timeout,
+                "no_think_budget": getattr(cfg, "no_think_budget", 1024),
+                "no_think_max_tokens": getattr(cfg, "no_think_max_tokens", 8192)}
+    return _sha({"dataset": key, "id": item["id"], "body": body, "settings": settings, "v": "rk1"})
+
+
+def budget_free_key(cfg, key, item, payload, grader=None):
     """v2.3.7: question_key() without the thinking budget and max_tokens. Records stored with it can be reused under
     another budget when they could not have been affected by it (see ResultCache.lookup_any_budget)."""
     body = {k: v for k, v in payload.items() if k not in ("model", "stream", "stream_options", "max_tokens")}
     settings = {"loop": cfg.eval_loop_abort, "salvage": cfg.eval_salvage,
                 "retry": cfg.eval_retry_on_length, "stream": cfg.eval_stream, "forcing": cfg.eval_budget_forcing,
                 "strict": cfg.eval_toolcall_strict, "lcb_tests": cfg.eval_lcb_max_tests,
-                "code_timeout": cfg.eval_code_timeout, "grader": GRADER_VERSION}
+                "code_timeout": cfg.eval_code_timeout, "grader": grader_version(key) if grader is None else grader}
     return _sha({"dataset": key, "id": item["id"], "body": body, "settings": settings, "v": "nb1"})
 
 
@@ -158,6 +179,32 @@ def build_change_lines(changes, n_models):
     return lines
 
 
+_CLOSED_FENCE = re.compile(r"```[^\n]*\n.*?```", re.DOTALL)
+_CUT_CARRY_NOTE = "carried: code cut at 4,000 chars, not re-graded"
+
+
+def lcb_210_to_211_action(rec):
+    """Rule specific to the LiveCodeBench 2.1.0 -> 2.1.1 grader change (float tolerance 1e-6 -> 1e-5).
+    Because widening float tolerance can ONLY turn a 'wrong answer' verdict into a pass:
+      - correct records, and failures for any reason other than 'wrong answer' (runtime error, timeout,
+        think cap, loop, syntax error, N/A, no code): carry over unchanged ('carry', None).
+      - 'wrong answer' records: re-grade stored code in the sandbox regardless of flags ('regrade', text) ONLY if
+        the stored code block is complete (the new 'code' field is present, or every opened ``` fence is closed).
+      - 'wrong answer' records whose stored code is cut off (no closing ``` fence): do not re-grade and do not
+        re-ask; carry the old verdict over unchanged and tag it ('carry_cut', _CUT_CARRY_NOTE).
+    Not a general rule for future grader changes."""
+    if not rec or rec.get("api_error"):
+        return "reask", None
+    if rec.get("correct") or not str(rec.get("reason") or "").startswith("wrong answer"):
+        return "carry", None
+    if rec.get("code"):
+        return "regrade", rec["code"]
+    resp = rec.get("response") or ""
+    if _CLOSED_FENCE.search(resp) and resp.count("```") % 2 == 0:
+        return "regrade", resp
+    return "carry_cut", _CUT_CARRY_NOTE
+
+
 class ResultCache:
     """Thread-safe append-only store. lookup() returns a copy of the cached record or None."""
 
@@ -165,6 +212,7 @@ class ResultCache:
         self.root = Path(root)
         self._mem: dict = {}            # fingerprint -> {qkey: record}
         self._alt: dict = {}            # fingerprint -> {budget-free key: [records]} (v2.3.7)
+        self._rkey: dict = {}           # fingerprint -> {response_key: record} (grader-independent)
         self._lock = threading.Lock()
 
     def _path(self, model, fp):
@@ -174,7 +222,7 @@ class ResultCache:
     def _load(self, model, fp):
         if fp in self._mem:
             return self._mem[fp]
-        recs, alt = {}, {}
+        recs, alt, rkeys = {}, {}, {}
         p = self._path(model, fp)
         if p.exists():
             with open(p, encoding="utf-8") as fh:
@@ -184,10 +232,13 @@ class ResultCache:
                         recs[obj["qkey"]] = obj["rec"]
                         if obj.get("akey"):
                             alt.setdefault(obj["akey"], []).append(obj["rec"])
+                        if obj.get("rkey"):
+                            rkeys[obj["rkey"]] = obj["rec"]
                     except (ValueError, KeyError, TypeError):
                         continue                # a half-written last line after a crash
         self._mem[fp] = recs
         self._alt[fp] = alt
+        self._rkey[fp] = rkeys
         return recs
 
     def lookup(self, model, fp, qkey):
@@ -206,7 +257,22 @@ class ResultCache:
                 return dict(rec)
         return None
 
-    def store(self, model, fp, qkey, rec, akey=None):
+    def lookup_prior_grader(self, model, fp, old_qkeys=(), old_akeys=(), budget=None, max_tokens=None):
+        """Find a stored record from a specific prior grader version (non-API-error)."""
+        with self._lock:
+            recs = self._load(model, fp)
+            for k in old_qkeys:
+                cand = recs.get(k)
+                if cand is not None and not cand.get("api_error"):
+                    return dict(cand)
+            alt = self._alt.get(fp, {})
+            for ak in old_akeys:
+                for cand in reversed(alt.get(ak) or ()):
+                    if fits_budget(cand, budget, max_tokens) and not cand.get("api_error"):
+                        return dict(cand)
+        return None
+
+    def store(self, model, fp, qkey, rec, akey=None, rkey=None):
         if rec.get("api_error"):
             return                              # a server failure is not an answer: ask again next time
         with self._lock:
@@ -215,6 +281,9 @@ class ResultCache:
             if akey:
                 line["akey"] = akey
                 self._alt.setdefault(fp, {}).setdefault(akey, []).append(rec)
+            if rkey:
+                line["rkey"] = rkey
+                self._rkey.setdefault(fp, {})[rkey] = rec
             self.root.mkdir(parents=True, exist_ok=True)
             with open(self._path(model, fp), "a", encoding="utf-8") as fh:
                 fh.write(json.dumps(line, ensure_ascii=False, default=str) + "\n")
@@ -239,6 +308,7 @@ class ResultCache:
             dst.write_text("\n".join(lines) + "\n", encoding="utf-8")
             self._mem.pop(new_fp, None)
             self._alt.pop(new_fp, None)
+            self._rkey.pop(new_fp, None)
             return len(lines)
 
 
