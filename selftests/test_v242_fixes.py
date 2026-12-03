@@ -228,7 +228,7 @@ def test_lcb_210_to_211_widening_rule_and_cache_flow(monkeypatch, tmp_path):
     assert grader_version("humaneval") == "2.1.0"
     assert grader_version("mbpp") == "2.1.0"
     assert grader_version("toolcall") == "2.1.0"
-    assert grader_version("livecodebench") == "2.1.1"
+    assert grader_version("livecodebench") == "2.1.2"           # v2.4.4: integers exact (was 2.1.1)
 
     # Unit checks on lcb_210_to_211_action
     assert lcb_210_to_211_action({"correct": True, "reason": "", "response": "x" * 4000})[0] == "carry"
@@ -309,7 +309,7 @@ def test_lcb_210_to_211_widening_rule_and_cache_flow(monkeypatch, tmp_path):
     assert by_id["3292"]["correct"] is False and by_id["3292"]["flag"] == FAIL_THINK_CAP
     assert by_id["3153"]["correct"] is False and "cut at 4,000 chars" in by_id["3153"].get("regrade_note", "")
     assert getattr(dr, "_regraded", 0) == 1
-    # All three stored under 2.1.1 so subsequent runs are direct cache hits
+    # All three stored under the current LCB grader version, so subsequent runs are direct cache hits
     for it in (item_pass, item_carry, item_cut):
         nq = question_key(cfg, "livecodebench", it, dr._payload(it), dr.budget)
         assert rc.lookup("m.gguf", "fp_abc", nq) is not None
