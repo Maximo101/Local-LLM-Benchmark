@@ -1,4 +1,4 @@
-# PROJECT_STRUCTURE.md: navigation map for Local-LLM-Benchmark (v2.4.1)
+# PROJECT_STRUCTURE.md: navigation map for Local-LLM-Benchmark (v2.4.4)
 
 Read this file FIRST, then open only the files the task needs. It is self-contained: it describes every module, entry
 point, data flow, output file, test file and rule, so no other document is needed to find your way. It is a map, not
@@ -151,7 +151,9 @@ a run JSON use `tool.version`, never `tool.name`.
 - `locality.py`: whether llama-swap is on this machine.
 
 **Measurement**
-- `speed.py`: all speed/telemetry for ONE model (`bench_model`), `tokens_per_word`, `template_overhead`.
+- `speed.py`: all speed/telemetry for ONE model (`bench_model`), `tokens_per_word`, `template_overhead`,
+  `failed_long_prompt_tests` (v2.4.4: the row key `speed_failed`, JSON group `context`; a failed test counts 0 in
+  `scoring.speed_factor`, a test switched off for the run is left out).
 - `telemetry/gpu.py` (NVML, nvidia-smi fallback), `telemetry/host.py` (RAPL, Home Assistant, RAM, server process),
   `telemetry/hardware.py` (header text).
 
@@ -171,7 +173,10 @@ a run JSON use `tool.version`, never `tool.name`.
 - `sandbox.py` + `sandbox_runner.py`: run model-written code (Docker or restricted subprocess). `sandbox_runner.py`
   executes INSIDE the sandbox and is never imported by the tool.
 - `cache.py`: per-question `ResultCache`, `model_fingerprint`, `question_key`, `budget_free_key`, `fits_budget`,
-  `GRADER_VERSION`, `SanityCheck`, `build_changes`.
+  `GRADER_VERSION`, `SanityCheck`, `build_changes`. Per-dataset `DATASET_GRADER_VERSION` (LiveCodeBench 2.1.2) with
+  `LCB_PRIOR_GRADERS` + `lcb_prior_action` (older LCB records are carried over or re-graded locally, never re-asked).
+  v2.4.4: `cacheable` / `infra_failure` / `reask_worthy`: a record with an attempt that ended in an error, or a
+  sandbox / grader / test-load failure, is an API error and is never stored or served.
 - `funnel.py`: confidence-interval gates between nested stages (pure logic).
 
 **Scoring**
@@ -280,8 +285,8 @@ Helpers other tests import: `test_pipeline.run_cli`, `test_v21.server`.
 
 | Changing | Look at |
 | --- | --- |
-| scoring, agent, depth, long-ctx basis | `test_units.py`, `test_v23_agent.py`, `test_v23_depth.py`, `test_v24.py` |
-| evals, streaming, cache, think budget | `test_pipeline.py`, `test_streaming.py`, `test_think_budget.py`, `test_v21.py`, `test_v22.py`, `test_v236_runner.py`, `test_v237.py`, `test_v242_fixes.py` |
+| scoring, agent, depth, long-ctx basis | `test_units.py`, `test_v23_agent.py`, `test_v23_depth.py`, `test_v24.py`, `test_v244_fixes.py` (failed speed tests) |
+| evals, streaming, cache, think budget | `test_pipeline.py`, `test_streaming.py`, `test_think_budget.py`, `test_v21.py`, `test_v22.py`, `test_v236_runner.py`, `test_v237.py`, `test_v242_fixes.py`, `test_v244_fixes.py` |
 | funnel, tool calling, accuracy charts | `test_v233.py`, `test_v236_tools_funnel_charts.py` |
 | `--compare`, sanity check | `test_cache_compare.py` |
 | `--rescore`, `--forget-run`, `--estimate` | `test_v24.py` |
