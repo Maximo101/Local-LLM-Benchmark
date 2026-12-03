@@ -24,8 +24,7 @@ from llmbench.common import BenchError
 from llmbench.config import load_config
 from llmbench.evals import cache as cache_mod
 from llmbench.evals import grading
-from llmbench.evals.cache import (ResultCache, budget_free_key, cacheable, grader_version, infra_failure,
-                                  lcb_prior_action, question_key, reask_worthy)
+from llmbench.evals.cache import ResultCache, cacheable, grader_version, infra_failure, reask_worthy
 from llmbench.evals.runner import DatasetRun
 from llmbench.reload import rows_from_json
 from llmbench.reporting.json_out import _model_entry
@@ -188,84 +187,11 @@ def test_call_numbers(tmp_path, value, exp, ok):
     assert res["ok"] is ok
 
 
-def test_lcb_grader_212_and_prior_actions():
+def test_lcb_grader_212():
     assert grader_version("livecodebench") == "2.1.2"
     assert grader_version("mmlu_pro") == grader_version("humaneval") == "2.1.0"     # other datasets keep their cache
-    code = "```python\nclass Solution:\n    def f(self):\n        return 1\n```"
-    cut = "```python\nclass Solution:\n    def f(self):\n        return"
-    assert lcb_prior_action({"correct": True, "response": code}, "2.1.1") == ("regrade", code)
-    assert lcb_prior_action({"correct": True, "response": cut, "code": "x = 1"}, "2.1.1") == ("regrade", "x = 1")
-    act, note = lcb_prior_action({"correct": True, "response": cut}, "2.1.1")
-    assert act == "carry_cut" and "pass not re-graded" in note
-    # a response at the 4,000-char storage cap may be cut even when its fences balance (BigBang 3196 in 20261203)
-    at_cap = ("```python\nx = 1\n```\n" + "y" * 4000)[:4000]
-    assert lcb_prior_action({"correct": True, "response": at_cap}, "2.1.1")[0] == "carry_cut"
-    assert lcb_prior_action({"correct": False, "reason": "wrong answer on test 0", "response": code}, "2.1.1")[0] == "carry"
-    assert lcb_prior_action({"correct": False, "reason": "wrong answer on test 0", "response": code}, "2.1.0")[0] == "regrade"
-    assert lcb_prior_action({"correct": False, "reason": "runtime error on test 0"}, "2.1.0")[0] == "carry"
-    assert lcb_prior_action({"api_error": True}, "2.1.1")[0] == "reask"
 
 
-def _lcb_item(qid, tests):
-    return {"id": qid, "prompt": "p", "mode": "call", "func": "f", "tests": tests}
-
-
-def _old_rec(qid, response, correct=True, reason=""):
-    return {"model": "m.gguf", "dataset": "livecodebench", "id": qid, "correct": correct, "na": False, "reason": reason,
-            "finish": "stop", "flag": "", "api_error": False, "trunc": False, "degraded": False, "capped": False,
-            "tokens": 100, "think_tokens": 10, "seconds": 2.0, "grade_s": 0.1,
-            "attempts": [{"mode": "think", "end": "stop", "tokens": 100}], "response": response}
-
-
-def _store_old(cfg, tmp_path, items_recs, grader="2.1.1"):
-    cfg.eval_stream = False                                         # the same request settings _run() uses
-    rc = ResultCache(tmp_path / "cache")
-    probe = DatasetRun(types.SimpleNamespace(cfg=cfg, model="m.gguf", r={"model": "m.gguf"}, ctx=131072, slots=4,
-                                             kv_unified=True, think_tags=True, props={}),
-                       "livecodebench", [], stage="quick", inflight=1)
-    for it, rec in items_recs:
-        payload = probe._payload(it)
-        rc.store("m.gguf", "fp244", question_key(cfg, "livecodebench", it, payload, probe.budget, grader=grader), rec,
-                 budget_free_key(cfg, "livecodebench", it, payload, grader=grader))
-    return rc
-
-
-def test_cached_211_passes_are_regraded_or_carried_without_asking(tmp_path):
-    cfg = load_config()
-    cfg.eval_sandbox_resolved = "subprocess"
-    near = _lcb_item("near", [{"input": "", "output": "1000000"}])
-    floaty = _lcb_item("3763", [{"input": "", "output": "1.16667"}])
-    cut = _lcb_item("cut", [{"input": "", "output": "1"}])
-    body = lambda expr: f"```python\nclass Solution:\n    def f(self):\n        return {expr}\n```"
-    rc = _store_old(cfg, tmp_path, [(near, _old_rec("near", body("1000009"))),
-                                    (floaty, _old_rec("3763", body("7 / 6"))),
-                                    (cut, _old_rec("cut", "```python\nclass Solution:\n    def f(self):\n        ret"))])
-    t = _Transport([])
-    dr, recs, _ = _run(cfg, tmp_path, "livecodebench", [near, floaty, cut], t, cache=rc)
-    by = {r["id"]: r for r in recs}
-    assert t.calls == 0                                             # no model was asked
-    assert by["near"]["correct"] is False and by["near"]["reason"].startswith("wrong answer")
-    assert by["near"]["regraded_from"] == "2.1.1" and by["near"]["tests_n"] == 1
-    assert by["3763"]["correct"] is True
-    assert by["cut"]["correct"] is True and "pass not re-graded" in by["cut"]["regrade_note"]
-    assert dr._regraded == 2
-    for it in (near, floaty, cut):                                  # next run: direct hits under 2.1.2
-        assert rc.lookup("m.gguf", "fp244", question_key(cfg, "livecodebench", it, dr._payload(it), dr.budget))
-
-
-def test_regrade_infra_failure_is_an_api_error_and_not_stored(tmp_path, monkeypatch):
-    cfg = load_config()
-    item = _lcb_item("q1", [{"input": "", "output": "1"}])
-    rc = _store_old(cfg, tmp_path, [(item, _old_rec("q1", "```python\nclass Solution:\n    def f(self):\n        return 1\n```"))])
-    monkeypatch.setattr("llmbench.evals.runner.grade_item",
-                        lambda *a, **k: (False, None, "sandbox error: docker: no space left on device"))
-    dr, recs, _ = _run(cfg, tmp_path, "livecodebench", [item], _Transport([]), cache=rc)
-    assert recs[0]["api_error"] is True and recs[0]["correct"] is False
-    assert dr.tally.errors == 1
-    assert rc.lookup("m.gguf", "fp244", question_key(cfg, "livecodebench", item, dr._payload(item), dr.budget)) is None
-
-
-# --------------------------------------------------------------------------- F3: failures are never cached answers
 
 def test_retry_outage_after_a_cut_off_is_an_api_error(tmp_path):
     cfg = load_config()

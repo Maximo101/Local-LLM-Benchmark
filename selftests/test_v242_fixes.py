@@ -20,8 +20,7 @@ import pytest
 from llmbench.config import load_config
 from llmbench.evals import cache as cache_mod
 from llmbench.evals import datasets as ds_mod
-from llmbench.evals.cache import (GRADER_VERSION, ResultCache, budget_free_key, grader_version, lcb_210_to_211_action,
-                                  model_fingerprint, question_key, response_key)
+from llmbench.evals.cache import GRADER_VERSION, grader_version, model_fingerprint
 from llmbench.evals.lcb_exclude import LCB_EXCLUDE, lcb_exclude_reason
 from llmbench.evals.runner import DatasetRun, ModelEval, Reply, inflight_cap
 from llmbench.evals.streaming import FAIL_THINK_CAP
@@ -220,96 +219,13 @@ def test_lcb_exclude_applies_after_sampling_and_preserves_remaining_sample(monke
     assert len(kept) + n_excl == 43
 
 
-def test_lcb_210_to_211_widening_rule_and_cache_flow(monkeypatch, tmp_path):
-    cfg = _cfg(monkeypatch, tmp_path)
-    # Global GRADER_VERSION untouched; non-LCB datasets keep 2.1.0
+def test_per_dataset_grader_version():
+    # v2.4.5: the one-off 2.1.0 -> 2.1.1 LiveCodeBench transition (lcb_210_to_211_action) was removed; a grader change
+    # is now a grading-key change, re-graded locally (selftests/test_v245_grading_key.py)
     assert GRADER_VERSION == "2.1.0"
     assert grader_version("mmlu_pro") == "2.1.0"
     assert grader_version("humaneval") == "2.1.0"
     assert grader_version("mbpp") == "2.1.0"
     assert grader_version("toolcall") == "2.1.0"
-    assert grader_version("livecodebench") == "2.1.2"           # v2.4.4: integers exact (was 2.1.1)
+    assert grader_version("livecodebench") == "2.1.2"
 
-    # Unit checks on lcb_210_to_211_action
-    assert lcb_210_to_211_action({"correct": True, "reason": "", "response": "x" * 4000})[0] == "carry"
-    assert lcb_210_to_211_action({"correct": False, "flag": FAIL_THINK_CAP, "reason": "Fail: Think cap: ..."})[0] == "carry"
-    assert lcb_210_to_211_action({"correct": False, "reason": "runtime error on test 0: ValueError"})[0] == "carry"
-    assert lcb_210_to_211_action({"correct": False, "reason": "timeout on test 8"})[0] == "carry"
-    # 'wrong answer' re-grades only when a complete fenced block (or 'code' field) is present
-    assert lcb_210_to_211_action({"correct": False, "reason": "wrong answer on test 1",
-                                  "thinking_fallback_used": True, "response": "```python\nx=1\n```"})[0] == "regrade"
-    long_closed = "x" * 3950 + "\n```python\ndef f():\n    return 1\n```\n" + "y" * 50
-    assert len(long_closed) >= 4000
-    assert lcb_210_to_211_action({"correct": False, "reason": "wrong answer on test 0", "response": long_closed})[0] == "regrade"
-    # Cut-off response that STILL parses as valid Python (no closing ``` fence): carry over, do NOT re-grade or re-ask
-    cutoff_valid_py = "```python\ndef f():\n    return 1\n# " + "a" * 3970
-    assert len(cutoff_valid_py) >= 4000
-    act, note = lcb_210_to_211_action({"correct": False, "reason": "wrong answer on test 0", "response": cutoff_valid_py})
-    assert act == "carry_cut" and "cut at 4,000 chars" in note
-    # Odd fence count (earlier closed block + second cut-off block): also carry_cut
-    odd_fence = "```python\nx = 1\n```\ntext\n```python\ndef f():\n    return 2\n"
-    assert lcb_210_to_211_action({"correct": False, "reason": "wrong answer on test 0", "response": odd_fence})[0] == "carry_cut"
-    # Stored 'code' field rescues a truncated response
-    assert lcb_210_to_211_action({"correct": False, "reason": "wrong answer on test 0",
-                                  "response": cutoff_valid_py, "code": "def f(): return 1"}) == ("regrade", "def f(): return 1")
-
-    # End-to-end DatasetRun: 1 carry-over (think-cap) + 1 carry_cut (valid Python cut off) + 1 re-grade (3763), 0 model calls
-    rc = ResultCache(tmp_path / "cache")
-    item_pass = {
-        "id": "3763", "prompt": "Separate squares", "mode": "call", "func": "separateSquares",
-        "tests": [{"input": "[[0,0,2],[1,1,1]]", "output": "1.16667"}],
-    }
-    item_carry = {
-        "id": "3292", "prompt": "Mark indices", "mode": "call", "func": "f",
-        "tests": [{"input": "[]", "output": "0"}],
-    }
-    item_cut = {
-        "id": "3153", "prompt": "Cut off", "mode": "call", "func": "f",
-        "tests": [{"input": "[]", "output": "1"}],
-    }
-    me = types.SimpleNamespace(
-        cfg=cfg, transport=None, pool=ThreadPoolExecutor(max_workers=1),
-        model="m.gguf", r={"model": "m.gguf"}, sink=lambda rec: None,
-        cache=rc, sanity=None, refresh=False, ctx=131072, props={}, fp="fp_abc",
-        slots=4, kv_unified=True, think_tags=True, upstream="http://127.0.0.1:8000",
-    )
-    dr = DatasetRun(me, "livecodebench", [item_pass, item_carry, item_cut], stage="quick", inflight=1)
-    for it, old_rec in (
-        (item_pass, {
-            "model": "m.gguf", "dataset": "livecodebench", "id": "3763", "correct": False, "na": False,
-            "reason": "wrong answer on test 1", "finish": "stop", "flag": "", "api_error": False,
-            "trunc": False, "degraded": False, "capped": False, "tokens": 120, "think_tokens": 50,
-            "seconds": 3.0, "grade_s": 0.2, "attempts": [{"mode": "think", "end": "stop", "tokens": 120}],
-            "response": "```python\nclass Solution:\n    def separateSquares(self, squares):\n        return 7 / 6\n```",
-        }),
-        (item_carry, {
-            "model": "m.gguf", "dataset": "livecodebench", "id": "3292", "correct": False, "na": False,
-            "reason": "Fail: Think cap: 1,025 thinking tokens, budget 1,024", "finish": "abort:budget",
-            "flag": FAIL_THINK_CAP, "api_error": False, "trunc": False, "degraded": False, "capped": True,
-            "tokens": 1025, "think_tokens": 1025, "seconds": 45.0, "grade_s": 0.0,
-            "attempts": [{"mode": "think", "end": "timeout"}, {"mode": "no-think", "end": "budget"}],
-            "response": "",
-        }),
-        (item_cut, {
-            "model": "m.gguf", "dataset": "livecodebench", "id": "3153", "correct": False, "na": False,
-            "reason": "wrong answer on test 0", "finish": "stop", "flag": "", "api_error": False,
-            "trunc": False, "degraded": False, "capped": False, "tokens": 1500, "think_tokens": 200,
-            "seconds": 20.0, "grade_s": 0.2, "attempts": [{"mode": "think", "end": "stop", "tokens": 1500}],
-            "response": cutoff_valid_py,
-        }),
-    ):
-        payload = dr._payload(it)
-        oq = question_key(cfg, "livecodebench", it, payload, dr.budget, grader="2.1.0")
-        oa = budget_free_key(cfg, "livecodebench", it, payload, grader="2.1.0")
-        rc.store("m.gguf", "fp_abc", oq, old_rec, oa)
-
-    recs, _ = asyncio.run(dr.run())
-    by_id = {r["id"]: r for r in recs}
-    assert by_id["3763"]["correct"] is True and by_id["3763"]["cached"] is True
-    assert by_id["3292"]["correct"] is False and by_id["3292"]["flag"] == FAIL_THINK_CAP
-    assert by_id["3153"]["correct"] is False and "cut at 4,000 chars" in by_id["3153"].get("regrade_note", "")
-    assert getattr(dr, "_regraded", 0) == 1
-    # All three stored under the current LCB grader version, so subsequent runs are direct cache hits
-    for it in (item_pass, item_carry, item_cut):
-        nq = question_key(cfg, "livecodebench", it, dr._payload(it), dr.budget)
-        assert rc.lookup("m.gguf", "fp_abc", nq) is not None
