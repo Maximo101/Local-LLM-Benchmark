@@ -29,8 +29,14 @@ from pathlib import Path
 
 GRADER_VERSION = "2.1.0"        # NOT the tool version; bump only when global answer extraction / grading / prompts change
 DATASET_GRADER_VERSION: dict[str, str] = {
-    "livecodebench": "2.1.1",   # float tolerance 1e-6 -> 1e-5 in sandbox_runner (LeetCode 1e-5 spec; fixes 3763)
+    # 2.1.1: float tolerance 1e-6 -> 1e-5 in sandbox_runner (LeetCode 1e-5 spec; fixes 3763)
+    # 2.1.2: an INTEGER expected value is compared exactly (the relative tolerance had accepted 1000009 for 1000000)
+    "livecodebench": "2.1.2",
 }
+# Older LiveCodeBench grader versions whose cached records are carried over or re-graded locally, newest first
+# (lcb_prior_action). A record is never re-asked because of a grader-only change.
+LCB_PRIOR_GRADERS = ("2.1.1", "2.1.0")
+
 # v2.4.4: grading failures that are the machine's, not the model's. Such a record is an API error: never cached, and
 # (except a test-load failure, which asking again cannot fix) asked once more like an outage.
 INFRA_REASONS = ("sandbox error", "sandbox timeout", "grader error")
@@ -226,6 +232,44 @@ def lcb_210_to_211_action(rec):
     if _CLOSED_FENCE.search(resp) and resp.count("```") % 2 == 0:
         return "regrade", resp
     return "carry_cut", _CUT_CARRY_NOTE
+
+
+_CUT_PASS_NOTE = "carried: code cut at 4,000 chars, pass not re-graded under 2.1.2"
+
+
+RESPONSE_CAP = 4000         # records store response[:4000] (runner._finish)
+
+
+def _complete_code(rec):
+    """The record's full program text, or None when only a cut-off response is stored. A response at the 4,000-char
+    cap counts as cut even when its fences balance: the reply's real final code block can lie beyond the cut, and the
+    stored part may hold only an earlier snippet (found re-grading 20261203_110549: BigBang 3196, a passing answer whose
+    first 4,000 chars end with a reasoning snippet that does not compile)."""
+    if rec.get("code"):
+        return rec["code"]
+    resp = rec.get("response") or ""
+    if len(resp) < RESPONSE_CAP and _CLOSED_FENCE.search(resp) and resp.count("```") % 2 == 0:
+        return resp
+    return None
+
+
+def lcb_prior_action(rec, from_version):
+    """A cached LiveCodeBench record from an older grader -> ('carry' | 'regrade' | 'carry_cut' | 'reask', text).
+    Never re-asks a model for a grader-only change (only an API-error record, which is never cached, says 'reask').
+      2.1.1 -> 2.1.2 (integers exact: can only turn a PASS into a fail): passes with complete code are re-graded;
+                     passes whose code was cut off are carried over unchanged and tagged; failures are carried over.
+      2.1.0 -> 2.1.2 (floats widened 1e-6 -> 1e-5 AND integers exact): passes and 'wrong answer' records with
+                     complete code are re-graded; such records cut off are carried and tagged; other failures carried."""
+    if not rec or rec.get("api_error"):
+        return "reask", None
+    wrong = not rec.get("correct") and str(rec.get("reason") or "").startswith("wrong answer")
+    candidate = rec.get("correct") or (from_version == "2.1.0" and wrong)
+    if not candidate:
+        return "carry", None
+    code = _complete_code(rec)
+    if code:
+        return "regrade", code
+    return "carry_cut", (_CUT_PASS_NOTE if rec.get("correct") else _CUT_CARRY_NOTE)
 
 
 class ResultCache:

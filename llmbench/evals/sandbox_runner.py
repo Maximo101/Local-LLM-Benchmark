@@ -14,6 +14,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+from decimal import Decimal, InvalidOperation
 
 # --- Hardening 1: become non-dumpable (PR_SET_DUMPABLE=0). On Linux this makes /proc/<this pid>/{mem,environ,fd/*}
 # unreadable to other processes of the same user - including the untrusted child. Without it the child could open
@@ -83,11 +84,17 @@ def run(stdin_text):
 
 
 def num_eq(u, v):
+    """One output token u against the expected token v. An INTEGER expected value is compared exactly (grader 2.1.2:
+    "1000005.0" is not "1000000", and a float that lost precision is not the exact integer); only a real float expected
+    value gets the 1e-5 relative tolerance (LeetCode's 10^-5 spec, e.g. 7/6 vs 1.16667)."""
     if u == v:
         return True
+    if v.lstrip("+-").isdigit():
+        try:
+            return Decimal(u) == int(v)
+        except (InvalidOperation, ValueError):
+            return False
     try:
-        if u.lstrip("+-").isdigit() and v.lstrip("+-").isdigit():
-            return int(u) == int(v)
         fu, fv = float(u), float(v)
     except ValueError:
         return False
@@ -110,6 +117,8 @@ def same_text(out, exp):
 
 def json_eq(a, b):
     if isinstance(a, (int, float)) and isinstance(b, (int, float)) and not isinstance(a, bool) and not isinstance(b, bool):
+        if isinstance(b, int):                    # grader 2.1.2: an integer answer is exact (1000009 is not 1000000)
+            return a == b
         return abs(a - b) <= 1e-5 * max(1.0, abs(b))
     if isinstance(a, list) and isinstance(b, list):
         return len(a) == len(b) and all(json_eq(x, y) for x, y in zip(a, b))

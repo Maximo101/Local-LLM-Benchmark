@@ -52,9 +52,9 @@ from ..telemetry.host import parse_launch_args
 from ..config import (AUTO_BUDGET, EVAL_SPECS, FALLBACK_TOKENS, eval_temperature_for, funnel_stages, rows_for, sampling_label,
                       stage_rows, temperature_label, think_budget, think_budget_label, think_budget_basis)
 from .answers import extract_choice, extract_code, strip_think
-from .cache import (GRADER_VERSION, ResultCache, SanityCheck, budget_free_key, grader_version, infra_failure,
-                    lcb_210_to_211_action, model_fingerprint, question_key, reask_worthy, response_key, same_answer,
-                    weak_model_fingerprint)
+from .cache import (GRADER_VERSION, LCB_PRIOR_GRADERS, ResultCache, SanityCheck, budget_free_key, grader_version,
+                    infra_failure, lcb_prior_action, model_fingerprint, question_key, reask_worthy, response_key,
+                    same_answer, weak_model_fingerprint)
 from .funnel import gate
 from .grading import grade_item
 from .longctx import run_longctx
@@ -667,35 +667,12 @@ class DatasetRun:
                         payload.get("max_tokens"))
                     if hit is not None:
                         self._budget_reused = getattr(self, "_budget_reused", 0) + 1
-                if hit is None and not me.refresh and self.key == "livecodebench" and grader_version(self.key) == "2.1.1":
-                    # Specific to the LCB 2.1.0 -> 2.1.1 float-tolerance widening (1e-6 -> 1e-5): carry over passes
-                    # and non-'wrong answer' failures unchanged; re-grade 'wrong answer' records locally.
-                    old_q = (question_key(cfg, self.key, item, payload, self.budget, grader="2.1.0"),)
-                    old_a = (budget_free_key(cfg, self.key, item, payload, grader="2.1.0"),)
-                    prior = me.cache.lookup_prior_grader(self.model, me.fp, old_q, old_a,
-                                                         self.budget, payload.get("max_tokens"))
-                    if prior is not None:
-                        action, text = lcb_210_to_211_action(prior)
-                        rkey = response_key(cfg, self.key, item, payload, self.budget)
-                        akey = budget_free_key(cfg, self.key, item, payload)
-                        if action == "carry":
-                            me.cache.store(self.model, me.fp, qkey, prior, akey, rkey)
-                            hit = prior
-                        elif action == "carry_cut":
-                            prior["regrade_note"] = text
-                            me.cache.store(self.model, me.fp, qkey, prior, akey, rkey)
-                            hit = prior
-                        elif action == "regrade":
-                            t_g = now()
-                            try:
-                                ok, pred, why = await asyncio.get_running_loop().run_in_executor(
-                                    self.me.pool, grade_item, cfg, self.key, item, text, prior.get("finish"))
-                            except Exception as e:
-                                ok, pred, why = False, None, f"grader error: {e.__class__.__name__}: {e}"
-                            prior.update(correct=bool(ok), answer=pred, reason=why, grade_s=round(now() - t_g, 3))
-                            me.cache.store(self.model, me.fp, qkey, prior, akey, rkey)
-                            self._regraded = getattr(self, "_regraded", 0) + 1
-                            hit = prior
+                if hit is None and not me.refresh and self.key == "livecodebench":
+                    hit = await self._lcb_prior(item, payload, qkey)
+                    if hit is not None and hit.get("api_error"):     # v2.4.4: the local re-grade could not finish
+                        hit.update(stage=self.stage)
+                        self._account(hit)
+                        continue
                 if hit is not None:
                     hit.pop("sanity", None)              # a verdict from an earlier run is not this run's check
                     hit.pop("sanity_cached", None)
@@ -716,6 +693,46 @@ class DatasetRun:
             task = asyncio.ensure_future(self._finish(item, payload, gen, attempts, qkey, now() - t0, check))
             self._pending.add(task)
             task.add_done_callback(self._pending.discard)
+
+    async def _lcb_prior(self, item, payload, qkey):
+        """LiveCodeBench grader change (2.1.0 / 2.1.1 -> the current version): the newest older record of this question,
+        carried over or re-graded locally (cache.lcb_prior_action), stored under the current key. None when there is
+        no older record. Never asks the model. v2.4.4: a re-grade the sandbox, grader or test data could not finish
+        is an API error for this run and is NOT stored (the old record stays, so the next run tries again)."""
+        cfg, me = self.cfg, self.me
+        for old in LCB_PRIOR_GRADERS:
+            if old == grader_version(self.key):
+                continue
+            old_q = (question_key(cfg, self.key, item, payload, self.budget, grader=old),)
+            old_a = (budget_free_key(cfg, self.key, item, payload, grader=old),)
+            prior = me.cache.lookup_prior_grader(self.model, me.fp, old_q, old_a, self.budget, payload.get("max_tokens"))
+            if prior is None:
+                continue
+            action, text = lcb_prior_action(prior, old)
+            if action == "reask":
+                return None
+            rkey = response_key(cfg, self.key, item, payload, self.budget)
+            akey = budget_free_key(cfg, self.key, item, payload)
+            if action == "carry_cut":
+                prior["regrade_note"] = text
+            elif action == "regrade":
+                t_g = now()
+                try:
+                    ok, pred, why = await asyncio.get_running_loop().run_in_executor(
+                        me.pool, grade_item, cfg, self.key, item, text, prior.get("finish"))
+                except Exception as e:
+                    ok, pred, why = False, None, f"grader error: {e.__class__.__name__}: {e}"
+                if item.get("tests") is not None:
+                    prior["tests_n"] = len(item["tests"])
+                if infra_failure(why):
+                    prior.update(correct=False, answer=None, reason=why, api_error=True, cached=False)
+                    return prior                  # counted as an API error in this run, never stored
+                prior.update(correct=bool(ok), answer=pred, reason=why, grade_s=round(now() - t_g, 3),
+                             regraded_from=old)
+                self._regraded = getattr(self, "_regraded", 0) + 1
+            me.cache.store(self.model, me.fp, qkey, prior, akey, rkey)
+            return prior
+        return None
 
     async def run(self):
         """-> (records of this stage, wall seconds)."""
