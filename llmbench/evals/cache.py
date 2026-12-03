@@ -31,6 +31,29 @@ GRADER_VERSION = "2.1.0"        # NOT the tool version; bump only when global an
 DATASET_GRADER_VERSION: dict[str, str] = {
     "livecodebench": "2.1.1",   # float tolerance 1e-6 -> 1e-5 in sandbox_runner (LeetCode 1e-5 spec; fixes 3763)
 }
+# v2.4.4: grading failures that are the machine's, not the model's. Such a record is an API error: never cached, and
+# (except a test-load failure, which asking again cannot fix) asked once more like an outage.
+INFRA_REASONS = ("sandbox error", "sandbox timeout", "grader error")
+TEST_LOAD_ERROR = "test load error"
+
+
+def infra_failure(reason):
+    """Is this verdict reason a failure of the grading machinery (sandbox, grader, test data) rather than the model?"""
+    r = str(reason or "")
+    return r.startswith(INFRA_REASONS) or r.startswith(TEST_LOAD_ERROR)
+
+
+def reask_worthy(reason):
+    """An infrastructure failure that asking again can fix (not a test-load failure)."""
+    return str(reason or "").startswith(INFRA_REASONS)
+
+
+def cacheable(rec):
+    """v2.4.4: only a real answer is cached: no API error, no attempt that ended in an error, no infrastructure
+    failure of the grading."""
+    if rec.get("api_error") or infra_failure(rec.get("reason")):
+        return False
+    return not any(a.get("end") == "error" for a in rec.get("attempts") or [])
 
 
 def grader_version(key=None):
@@ -244,7 +267,7 @@ class ResultCache:
     def lookup(self, model, fp, qkey):
         with self._lock:
             rec = self._load(model, fp).get(qkey)
-        return dict(rec) if rec is not None else None
+        return dict(rec) if rec is not None and cacheable(rec) else None
 
     def lookup_any_budget(self, model, fp, akey, budget, max_tokens):
         """v2.3.7: a cached answer asked with another thinking budget, if fits_budget() says this budget could not have
@@ -253,7 +276,7 @@ class ResultCache:
             self._load(model, fp)
             recs = self._alt.get(fp, {}).get(akey) or []
         for rec in reversed(recs):
-            if fits_budget(rec, budget, max_tokens):
+            if fits_budget(rec, budget, max_tokens) and cacheable(rec):
                 return dict(rec)
         return None
 
@@ -263,18 +286,18 @@ class ResultCache:
             recs = self._load(model, fp)
             for k in old_qkeys:
                 cand = recs.get(k)
-                if cand is not None and not cand.get("api_error"):
+                if cand is not None and cacheable(cand):
                     return dict(cand)
             alt = self._alt.get(fp, {})
             for ak in old_akeys:
                 for cand in reversed(alt.get(ak) or ()):
-                    if fits_budget(cand, budget, max_tokens) and not cand.get("api_error"):
+                    if fits_budget(cand, budget, max_tokens) and cacheable(cand):
                         return dict(cand)
         return None
 
     def store(self, model, fp, qkey, rec, akey=None, rkey=None):
-        if rec.get("api_error"):
-            return                              # a server failure is not an answer: ask again next time
+        if not cacheable(rec):
+            return                              # a server or grading failure is not an answer: ask again next time
         with self._lock:
             self._load(model, fp)[qkey] = rec
             line = {"qkey": qkey, "rec": rec}

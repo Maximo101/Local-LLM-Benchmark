@@ -52,8 +52,9 @@ from ..telemetry.host import parse_launch_args
 from ..config import (AUTO_BUDGET, EVAL_SPECS, FALLBACK_TOKENS, eval_temperature_for, funnel_stages, rows_for, sampling_label,
                       stage_rows, temperature_label, think_budget, think_budget_label, think_budget_basis)
 from .answers import extract_choice, extract_code, strip_think
-from .cache import (GRADER_VERSION, ResultCache, SanityCheck, budget_free_key, grader_version, lcb_210_to_211_action,
-                    model_fingerprint, question_key, response_key, same_answer, weak_model_fingerprint)
+from .cache import (GRADER_VERSION, ResultCache, SanityCheck, budget_free_key, grader_version, infra_failure,
+                    lcb_210_to_211_action, model_fingerprint, question_key, reask_worthy, response_key, same_answer,
+                    weak_model_fingerprint)
 from .funnel import gate
 from .grading import grade_item
 from .longctx import run_longctx
@@ -438,8 +439,10 @@ class DatasetRun:
                 nt_max = getattr(self.cfg, "no_think_max_tokens", NO_THINK_MAX_TOKENS)
                 second = await self._attempt(no_thinking(payload, nt_max), "no-think", attempts)
             except BenchError as e:
-                if reply.abort:         # attempt 1 was stopped and attempt 2 failed too: report the newer error.
-                    out["err"] = e      # (If attempt 1 was just cut off, keep its reply and grade that.)
+                # v2.4.4: the retry failed (an outage, an HTTP error): an API error, never a graded answer, even when
+                # attempt 1 was only cut off. Grading attempt 1's cut-off reply froze a server failure into the cache
+                # as a wrong answer that was never asked again.
+                out["err"] = e
             else:
                 out.update(reply=second, mode="no-think", cap=self._no_think_budget(),
                            salvaged=bool(second.abort) and self._salvageable(kind, item, second))
@@ -494,17 +497,22 @@ class DatasetRun:
             reply, err = gen["reply"], gen["err"]
             if err is None and reply is not None and reply.abort == "timeout" and not gen["salvaged"]:
                 err = BenchTimeout(f"timeout after {self.timeout:.0f}s")   # same accounting as before: an API failure
+            if err is None:                 # v2.4.4: e.g. a failed budget-forcing request before a working retry
+                bad = next((a for a in attempts if a.get("end") == "error"), None)
+                if bad is not None:
+                    err = BenchError(bad.get("detail") or "request failed")
             if err is not None:
                 v = {"ok": False, "pred": None, "reason": f"api error: {err}", "na": False, "trunc": False, "flag": "",
                      "finish": None, "grade_s": 0.0}
             else:
                 v = await self._verdict(item, reply, gen["salvaged"], gen["mode"], gen["cap"])
+            infra = err is None and infra_failure(v["reason"])     # v2.4.4: the sandbox / grader / test data failed
             text = reply.text if reply is not None else ""
             rec = {"model": self.model, "dataset": self.key, "id": item["id"], "correct": bool(v["ok"]), "na": v["na"],
                    "thinking_fallback_used": gen["fallback"], "fallback_why": gen["why"],
                    "max_tokens": payload["max_tokens"], "answer": v["pred"], "gold": item.get("gold"),
                    "reason": v["reason"], "finish": v["finish"], "flag": v["flag"], "salvaged": gen["salvaged"],
-                   "forced": gen["forced"], "api_error": err is not None, "trunc": v["trunc"],
+                   "forced": gen["forced"], "api_error": err is not None or infra, "trunc": v["trunc"],
                    "degraded": any(a["end"] == "loop" for a in attempts),
                    "capped": any(a["end"] == "budget" for a in attempts),
                    "tokens": sum(a.get("tokens") or 0 for a in attempts),
@@ -522,7 +530,7 @@ class DatasetRun:
                     rec["code"] = code
             notes = self._notes(item, attempts, gen["salvaged"], gen["forced"])
             if check is not None:
-                if err is not None:            # the server failed, not the model: keep the cached answer, no verdict
+                if err is not None or infra:   # the server failed, not the model: keep the cached answer, no verdict
                     check.update(cached=True, stage=self.stage)
                     self._account(check)
                     return
@@ -1026,7 +1034,7 @@ class EvalPhase:
                 # questions never asked because the dataset stopped on consecutive errors, are asked once more when
                 # the server answers again. Timeouts are the model's own and stay as they are.
                 lost = [it for it in ask if it["id"] in done and done[it["id"]].get("api_error")
-                        and is_outage(done[it["id"]].get("reason"))]
+                        and (is_outage(done[it["id"]].get("reason")) or reask_worthy(done[it["id"]].get("reason")))]
                 again = (lost + [it for it in ask if it["id"] not in done]) if lost else []
                 if again and await asyncio.to_thread(wait_ready, cfg, self.session):
                     print(f"    {EVAL_SPECS[key]['short']:<10} asking {len(again)} question(s) again: the server did "
