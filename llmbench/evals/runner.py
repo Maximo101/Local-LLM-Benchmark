@@ -562,7 +562,10 @@ class DatasetRun:
     def _trunc_cause(self, rec):
         """Which limit cut a truncated reply: 'no_think' (NO_THINK_MAX_TOKENS), 'max_tokens', or 'context'."""
         attempts = rec.get("attempts") or []
-        last = attempts[-1] if attempts else {}
+        # v2.4.4: the attempt that was cut off, not simply the last one (a retry that ended in an error was never cut
+        # off by NO_THINK_MAX_TOKENS)
+        cut = [a for a in attempts if a.get("end") == "length"]
+        last = cut[-1] if cut else (attempts[-1] if attempts else {})
         if last.get("mode") == "no-think" or (not attempts and rec.get("thinking_fallback_used")):
             return "no_think"
         ptok = rec.get("prompt_tokens") or 0
