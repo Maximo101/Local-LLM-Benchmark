@@ -7,8 +7,12 @@ A cached answer is reused only when EVERYTHING that could change it is identical
                       loaded n_ctx and slots, a hash of the chat template, the model id, and the hardware string
                       (latencies are reused too, so a different GPU must not share a cache)
   question key        dataset, question id, the exact request body (prompt, max_tokens, temperature, tools,
-                      EVAL_EXTRA_BODY), the thinking budget, loop abort / salvage / retry / budget-forcing switches,
-                      code-grading settings and GRADER_VERSION (bump it whenever grading logic changes)
+                      EVAL_EXTRA_BODY), the thinking budget, loop abort / salvage / retry / budget-forcing switches:
+                      everything that can change the model's REPLY, and nothing else
+  grading key         v2.4.5: what turns a reply into a verdict: the dataset's grader version plus the grading-only
+                      settings of that dataset (GRADING_SETTINGS: code timeout, LiveCodeBench tests, strict tool
+                      calls). A cached reply whose grading key differs is RE-GRADED locally from its stored program /
+                      text (never re-asked); when the full text is not stored it is asked again
 
 If the model file cannot be read from this machine (evals-only from another host, Strata) the fingerprint falls back
 to what the server reports; that is weaker (a file swapped under the same path and name would not be noticed), so a
@@ -33,9 +37,6 @@ DATASET_GRADER_VERSION: dict[str, str] = {
     # 2.1.2: an INTEGER expected value is compared exactly (the relative tolerance had accepted 1000009 for 1000000)
     "livecodebench": "2.1.2",
 }
-# Older LiveCodeBench grader versions whose cached records are carried over or re-graded locally, newest first
-# (lcb_prior_action). A record is never re-asked because of a grader-only change.
-LCB_PRIOR_GRADERS = ("2.1.1", "2.1.0")
 
 # v2.4.4: grading failures that are the machine's, not the model's. Such a record is an API error: never cached, and
 # (except a test-load failure, which asking again cannot fix) asked once more like an outage.
@@ -131,39 +132,52 @@ def weak_model_fingerprint(r, props, hardware):
     return _sha(_fingerprint_parts(r, props, hardware, None))[:24]
 
 
-def question_key(cfg, key, item, payload, think_budget, grader=None):
+def _reply_settings(cfg):
+    """Settings that change what the model replies (or which of its attempts is the answer). v2.4.5: grading-only
+    settings are NOT here (they live in grading_key), so changing one re-grades instead of re-asking."""
+    return {"loop": cfg.eval_loop_abort, "salvage": cfg.eval_salvage,
+            "retry": cfg.eval_retry_on_length, "stream": cfg.eval_stream, "forcing": cfg.eval_budget_forcing,
+            "no_think_budget": getattr(cfg, "no_think_budget", 1024),
+            "no_think_max_tokens": getattr(cfg, "no_think_max_tokens", 8192)}
+
+
+def question_key(cfg, key, item, payload, think_budget):
+    """The REPLY key: dataset, question, the request body and every setting that changes the reply. v2.4.5: no
+    grading setting and no grader version (see grading_key)."""
     body = {k: v for k, v in payload.items() if k not in ("model", "stream", "stream_options")}
-    settings = {"budget": think_budget, "loop": cfg.eval_loop_abort, "salvage": cfg.eval_salvage,
-                "retry": cfg.eval_retry_on_length, "stream": cfg.eval_stream, "forcing": cfg.eval_budget_forcing,
-                "strict": cfg.eval_toolcall_strict, "lcb_tests": cfg.eval_lcb_max_tests,
-                "code_timeout": cfg.eval_code_timeout, "grader": grader_version(key) if grader is None else grader,
-                "no_think_budget": getattr(cfg, "no_think_budget", 1024),
-                "no_think_max_tokens": getattr(cfg, "no_think_max_tokens", 8192)}
-    return _sha({"dataset": key, "id": item["id"], "body": body, "settings": settings})
+    settings = dict(_reply_settings(cfg), budget=think_budget)
+    return _sha({"dataset": key, "id": item["id"], "body": body, "settings": settings, "v": "q2"})
 
 
 def response_key(cfg, key, item, payload, think_budget):
-    """question_key() without the grader version: lets a grader-only change re-grade stored responses instead of
-    re-asking the model."""
+    """Kept for the cache-line format (rkey); since v2.4.5 question_key() itself holds no grading setting."""
     body = {k: v for k, v in payload.items() if k not in ("model", "stream", "stream_options")}
-    settings = {"budget": think_budget, "loop": cfg.eval_loop_abort, "salvage": cfg.eval_salvage,
-                "retry": cfg.eval_retry_on_length, "stream": cfg.eval_stream, "forcing": cfg.eval_budget_forcing,
-                "strict": cfg.eval_toolcall_strict, "lcb_tests": cfg.eval_lcb_max_tests,
-                "code_timeout": cfg.eval_code_timeout,
-                "no_think_budget": getattr(cfg, "no_think_budget", 1024),
-                "no_think_max_tokens": getattr(cfg, "no_think_max_tokens", 8192)}
-    return _sha({"dataset": key, "id": item["id"], "body": body, "settings": settings, "v": "rk1"})
+    settings = dict(_reply_settings(cfg), budget=think_budget)
+    return _sha({"dataset": key, "id": item["id"], "body": body, "settings": settings, "v": "rk2"})
 
 
-def budget_free_key(cfg, key, item, payload, grader=None):
-    """v2.3.7: question_key() without the thinking budget and max_tokens. Records stored with it can be reused under
-    another budget when they could not have been affected by it (see ResultCache.lookup_any_budget)."""
+def budget_free_key(cfg, key, item, payload):
+    """v2.3.7: question_key() without the thinking budget, max_tokens and the No-Thinking caps. Records stored with
+    it can be reused under another budget when they could not have been affected by it (lookup_any_budget)."""
     body = {k: v for k, v in payload.items() if k not in ("model", "stream", "stream_options", "max_tokens")}
-    settings = {"loop": cfg.eval_loop_abort, "salvage": cfg.eval_salvage,
-                "retry": cfg.eval_retry_on_length, "stream": cfg.eval_stream, "forcing": cfg.eval_budget_forcing,
-                "strict": cfg.eval_toolcall_strict, "lcb_tests": cfg.eval_lcb_max_tests,
-                "code_timeout": cfg.eval_code_timeout, "grader": grader_version(key) if grader is None else grader}
-    return _sha({"dataset": key, "id": item["id"], "body": body, "settings": settings, "v": "nb1"})
+    settings = {k: v for k, v in _reply_settings(cfg).items()
+                if k not in ("no_think_budget", "no_think_max_tokens")}
+    return _sha({"dataset": key, "id": item["id"], "body": body, "settings": settings, "v": "nb2"})
+
+
+# v2.4.5: settings that only change how a reply is GRADED, per dataset they apply to. A dataset not listed has none.
+GRADING_SETTINGS = {
+    "humaneval": ("eval_code_timeout",),
+    "mbpp": ("eval_code_timeout",),
+    "livecodebench": ("eval_code_timeout", "eval_lcb_max_tests"),
+    "toolcall": ("eval_toolcall_strict",),
+}
+
+
+def grading_key(cfg, key):
+    """What turns a reply of dataset `key` into a verdict: its grader version and its grading-only settings."""
+    return _sha({"dataset": key, "grader": grader_version(key),
+                 "settings": {s: getattr(cfg, s, None) for s in GRADING_SETTINGS.get(key, ())}})[:16]
 
 
 _NATURAL_END = ("stop", "tool_calls")
@@ -208,68 +222,21 @@ def build_change_lines(changes, n_models):
     return lines
 
 
-_CLOSED_FENCE = re.compile(r"```[^\n]*\n.*?```", re.DOTALL)
-_CUT_CARRY_NOTE = "carried: code cut at 4,000 chars, not re-graded"
-
-
-def lcb_210_to_211_action(rec):
-    """Rule specific to the LiveCodeBench 2.1.0 -> 2.1.1 grader change (float tolerance 1e-6 -> 1e-5).
-    Because widening float tolerance can ONLY turn a 'wrong answer' verdict into a pass:
-      - correct records, and failures for any reason other than 'wrong answer' (runtime error, timeout,
-        think cap, loop, syntax error, N/A, no code): carry over unchanged ('carry', None).
-      - 'wrong answer' records: re-grade stored code in the sandbox regardless of flags ('regrade', text) ONLY if
-        the stored code block is complete (the new 'code' field is present, or every opened ``` fence is closed).
-      - 'wrong answer' records whose stored code is cut off (no closing ``` fence): do not re-grade and do not
-        re-ask; carry the old verdict over unchanged and tag it ('carry_cut', _CUT_CARRY_NOTE).
-    Not a general rule for future grader changes."""
-    if not rec or rec.get("api_error"):
-        return "reask", None
-    if rec.get("correct") or not str(rec.get("reason") or "").startswith("wrong answer"):
-        return "carry", None
-    if rec.get("code"):
-        return "regrade", rec["code"]
-    resp = rec.get("response") or ""
-    if _CLOSED_FENCE.search(resp) and resp.count("```") % 2 == 0:
-        return "regrade", resp
-    return "carry_cut", _CUT_CARRY_NOTE
-
-
-_CUT_PASS_NOTE = "carried: code cut at 4,000 chars, pass not re-graded under 2.1.2"
-
-
 RESPONSE_CAP = 4000         # records store response[:4000] (runner._finish)
 
 
-def _complete_code(rec):
-    """The record's full program text, or None when only a cut-off response is stored. A response at the 4,000-char
-    cap counts as cut even when its fences balance: the reply's real final code block can lie beyond the cut, and the
-    stored part may hold only an earlier snippet (found re-grading 20261203_110549: BigBang 3196, a passing answer whose
-    first 4,000 chars end with a reasoning snippet that does not compile)."""
-    if rec.get("code"):
-        return rec["code"]
-    resp = rec.get("response") or ""
-    if len(resp) < RESPONSE_CAP and _CLOSED_FENCE.search(resp) and resp.count("```") % 2 == 0:
-        return resp
-    return None
-
-
-def lcb_prior_action(rec, from_version):
-    """A cached LiveCodeBench record from an older grader -> ('carry' | 'regrade' | 'carry_cut' | 'reask', text).
-    Never re-asks a model for a grader-only change (only an API-error record, which is never cached, says 'reask').
-      2.1.1 -> 2.1.2 (integers exact: can only turn a PASS into a fail): passes with complete code are re-graded;
-                     passes whose code was cut off are carried over unchanged and tagged; failures are carried over.
-      2.1.0 -> 2.1.2 (floats widened 1e-6 -> 1e-5 AND integers exact): passes and 'wrong answer' records with
-                     complete code are re-graded; such records cut off are carried and tagged; other failures carried."""
-    if not rec or rec.get("api_error"):
-        return "reask", None
-    wrong = not rec.get("correct") and str(rec.get("reason") or "").startswith("wrong answer")
-    candidate = rec.get("correct") or (from_version == "2.1.0" and wrong)
-    if not candidate:
-        return "carry", None
-    code = _complete_code(rec)
-    if code:
-        return "regrade", code
-    return "carry_cut", (_CUT_PASS_NOTE if rec.get("correct") else _CUT_CARRY_NOTE)
+def regrade_text(rec, kind):
+    """The text to re-grade a cached record from when its grading key changed, or None when it cannot be re-graded
+    faithfully (then the question is asked again). Code: the extracted program (stored in full, re-wrapped in one
+    fence so extract_code() returns it unchanged). Tool calls: the full graded reply (grade_text). Multiple choice and
+    math: the stored response, only when it was not cut at RESPONSE_CAP."""
+    if kind == "code":
+        code = rec.get("code")
+        return f"```python\n{code}\n```" if code else ""
+    if kind == "tool":
+        return rec.get("grade_text")
+    resp = rec.get("response")
+    return resp if resp is not None and len(resp) < RESPONSE_CAP else None
 
 
 class ResultCache:
@@ -322,21 +289,6 @@ class ResultCache:
         for rec in reversed(recs):
             if fits_budget(rec, budget, max_tokens) and cacheable(rec):
                 return dict(rec)
-        return None
-
-    def lookup_prior_grader(self, model, fp, old_qkeys=(), old_akeys=(), budget=None, max_tokens=None):
-        """Find a stored record from a specific prior grader version (non-API-error)."""
-        with self._lock:
-            recs = self._load(model, fp)
-            for k in old_qkeys:
-                cand = recs.get(k)
-                if cand is not None and cacheable(cand):
-                    return dict(cand)
-            alt = self._alt.get(fp, {})
-            for ak in old_akeys:
-                for cand in reversed(alt.get(ak) or ()):
-                    if fits_budget(cand, budget, max_tokens) and cacheable(cand):
-                        return dict(cand)
         return None
 
     def store(self, model, fp, qkey, rec, akey=None, rkey=None):

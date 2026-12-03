@@ -52,8 +52,8 @@ from ..telemetry.host import parse_launch_args
 from ..config import (AUTO_BUDGET, EVAL_SPECS, FALLBACK_TOKENS, eval_temperature_for, funnel_stages, rows_for, sampling_label,
                       stage_rows, temperature_label, think_budget, think_budget_label, think_budget_basis)
 from .answers import extract_choice, extract_code, strip_think
-from .cache import (GRADER_VERSION, LCB_PRIOR_GRADERS, ResultCache, SanityCheck, budget_free_key, grader_version,
-                    infra_failure, lcb_prior_action, model_fingerprint, question_key, reask_worthy, response_key,
+from .cache import (GRADER_VERSION, ResultCache, SanityCheck, budget_free_key, grader_version, grading_key,
+                    infra_failure, model_fingerprint, question_key, reask_worthy, regrade_text, response_key,
                     same_answer, weak_model_fingerprint)
 from .funnel import gate
 from .grading import grade_item
@@ -465,6 +465,7 @@ class DatasetRun:
                 v["na"], v["reason"] = True, "no answer: cut off by the token limit (N/A)"
                 return v
         t0 = now()
+        v["graded"] = True              # v2.4.5: this verdict depends on the grading key (re-graded if it changes)
         try:
             # grading off the event loop: sandboxed code can block for seconds. A stopped reply is graded as
             # "length": the last-number fallback of GSM8K must never see an unfinished text.
@@ -530,6 +531,11 @@ class DatasetRun:
                     rec["code"] = code
             if self.key == "livecodebench" and item.get("tests") is not None:
                 rec["tests_n"] = len(item["tests"])          # v2.4.4: how many tests the verdict rests on
+            # v2.4.5: what a later run needs to re-grade this reply instead of asking again when only grading changes
+            rec["grading"] = grading_key(self.cfg, self.key)
+            rec["graded"] = bool(v.get("graded"))
+            if self.spec["kind"] == "tool" and err is None:
+                rec["grade_text"] = text
             notes = self._notes(item, attempts, gen["salvaged"], gen["forced"])
             if check is not None:
                 if err is not None or infra:   # the server failed, not the model: keep the cached answer, no verdict
@@ -670,9 +676,9 @@ class DatasetRun:
                         payload.get("max_tokens"))
                     if hit is not None:
                         self._budget_reused = getattr(self, "_budget_reused", 0) + 1
-                if hit is None and not me.refresh and self.key == "livecodebench":
-                    hit = await self._lcb_prior(item, payload, qkey)
-                    if hit is not None and hit.get("api_error"):     # v2.4.4: the local re-grade could not finish
+                if hit is not None and hit.get("grading") != grading_key(cfg, self.key):
+                    hit = await self._regrade_hit(item, payload, qkey, hit)          # v2.4.5: grading changed
+                    if hit is not None and hit.get("api_error"):     # the local re-grade could not finish
                         hit.update(stage=self.stage)
                         self._account(hit)
                         continue
@@ -697,45 +703,41 @@ class DatasetRun:
             self._pending.add(task)
             task.add_done_callback(self._pending.discard)
 
-    async def _lcb_prior(self, item, payload, qkey):
-        """LiveCodeBench grader change (2.1.0 / 2.1.1 -> the current version): the newest older record of this question,
-        carried over or re-graded locally (cache.lcb_prior_action), stored under the current key. None when there is
-        no older record. Never asks the model. v2.4.4: a re-grade the sandbox, grader or test data could not finish
-        is an API error for this run and is NOT stored (the old record stays, so the next run tries again)."""
+    async def _regrade_hit(self, item, payload, qkey, hit):
+        """v2.4.5: a cached reply whose grading key (grader version + grading-only settings, cache.grading_key) differs
+        from this run's. The reply itself is still valid (its question key matched), so it is re-graded LOCALLY and
+        stored under the new grading key; the model is never asked. A reply that never reached the grader (stopped,
+        N/A) keeps its verdict. Returns None (ask again) when the full text to grade is not stored (a multiple-choice /
+        math response cut at 4,000 characters). A re-grade the sandbox, grader or test data cannot finish is an API
+        error for this run and is not stored (the old record stays)."""
         cfg, me = self.cfg, self.me
-        for old in LCB_PRIOR_GRADERS:
-            if old == grader_version(self.key):
-                continue
-            old_q = (question_key(cfg, self.key, item, payload, self.budget, grader=old),)
-            old_a = (budget_free_key(cfg, self.key, item, payload, grader=old),)
-            prior = me.cache.lookup_prior_grader(self.model, me.fp, old_q, old_a, self.budget, payload.get("max_tokens"))
-            if prior is None:
-                continue
-            action, text = lcb_prior_action(prior, old)
-            if action == "reask":
-                return None
-            rkey = response_key(cfg, self.key, item, payload, self.budget)
-            akey = budget_free_key(cfg, self.key, item, payload)
-            if action == "carry_cut":
-                prior["regrade_note"] = text
-            elif action == "regrade":
-                t_g = now()
-                try:
-                    ok, pred, why = await asyncio.get_running_loop().run_in_executor(
-                        me.pool, grade_item, cfg, self.key, item, text, prior.get("finish"))
-                except Exception as e:
-                    ok, pred, why = False, None, f"grader error: {e.__class__.__name__}: {e}"
-                if item.get("tests") is not None:
-                    prior["tests_n"] = len(item["tests"])
-                if infra_failure(why):
-                    prior.update(correct=False, answer=None, reason=why, api_error=True, cached=False)
-                    return prior                  # counted as an API error in this run, never stored
-                prior.update(correct=bool(ok), answer=pred, reason=why, grade_s=round(now() - t_g, 3),
-                             regraded_from=old)
-                self._regraded = getattr(self, "_regraded", 0) + 1
-            me.cache.store(self.model, me.fp, qkey, prior, akey, rkey)
-            return prior
-        return None
+        gkey = grading_key(cfg, self.key)
+        akey = budget_free_key(cfg, self.key, item, payload)
+        rkey = response_key(cfg, self.key, item, payload, self.budget)
+        if not hit.get("graded"):
+            hit["grading"] = gkey
+            me.cache.store(self.model, me.fp, qkey, hit, akey, rkey)
+            return hit
+        text = regrade_text(hit, self.spec["kind"])
+        if text is None:
+            return None
+        finish = "length" if str(hit.get("finish") or "").startswith("abort") else hit.get("finish")
+        t_g = now()
+        try:
+            ok, pred, why = await asyncio.get_running_loop().run_in_executor(
+                me.pool, grade_item, cfg, self.key, item, text, finish)
+        except Exception as e:
+            ok, pred, why = False, None, f"grader error: {e.__class__.__name__}: {e}"
+        if self.key == "livecodebench" and item.get("tests") is not None:
+            hit["tests_n"] = len(item["tests"])
+        if infra_failure(why):
+            hit.update(correct=False, answer=None, reason=why, api_error=True, cached=False)
+            return hit                            # counted as an API error in this run, never stored
+        hit.update(correct=bool(ok), answer=pred, reason=why, grade_s=round(now() - t_g, 3), grading=gkey,
+                   regraded=True)
+        self._regraded = getattr(self, "_regraded", 0) + 1
+        me.cache.store(self.model, me.fp, qkey, hit, akey, rkey)
+        return hit
 
     async def run(self):
         """-> (records of this stage, wall seconds)."""
