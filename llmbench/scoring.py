@@ -293,7 +293,17 @@ def best_prefill(r):
     return r.get("prefill_tps")
 
 
-DEPTH_REF_TOKENS = 20000     # the at-depth credit halves at 20000 / AGENT_TTFT_REF tok/s (same scale as the cold TTFT)
+def _longest_prefill_failed(r, failed):
+    """v2.4.4: did a prefill length LONGER than the one best_prefill() would use fail? Then the shorter (faster) length
+    must not stand in for it: the prompt part counts 0."""
+    lost = [i for i, v in enumerate(_ORIG_PREFILL_SLOTS) if f"prefill_{v}" in failed]
+    if not lost:
+        return False
+    got = [i for i, v in enumerate(_ORIG_PREFILL_SLOTS) if r.get(f"prefill_{v}_tps")]
+    return not got or max(lost) > max(got)
+
+
+DEPTH_REF_TOKENS = 20000    # the at-depth credit halves at 20000 / AGENT_TTFT_REF tok/s (same scale as the cold TTFT)
 
 
 def depth_ref_tps(cfg):
@@ -324,16 +334,26 @@ def speed_factor(r, cfg, use_depth=True):
                                turn) + cold agent-prompt TTFT 0.4, whichever exist; else the longest prefill test
       seconds per eval question 0.3
       generation tokens/s 0.2
-    Missing parts are left out and the rest re-weighted. use_depth=False: the model's depth differs from the run's
-    reference depth, so its prefill-at-depth is left out (only the cold TTFT counts)."""
+    Parts switched off for the run (or that the model's context does not fit) are left out and the rest re-weighted.
+    v2.4.4: a test the model was due to run but that FAILED (r["speed_failed"]: an error, a timeout, no prompt-cache
+    reuse) counts 0 for its part, so a test that timed out never scores better than one that finished.
+    use_depth=False: the model's depth differs from the run's reference depth, so its prefill-at-depth is left out
+    (only the cold TTFT counts)."""
+    failed = set(r.get("speed_failed") or ())
     pp = []
     if use_depth and r.get("prefill_depth_tps"):
         pp.append((0.6, 1 / (1 + depth_ref_tps(cfg) / r["prefill_depth_tps"])))
+    elif "prefill_depth" in failed:
+        pp.append((0.6, 0.0))
     if r.get("agent_ttft_s") is not None:
         pp.append((0.4, 1 / (1 + r["agent_ttft_s"] / cfg.agent_ttft_ref)))
+    elif "agent_ttft" in failed:
+        pp.append((0.4, 0.0))
     parts = []
     if pp:
         parts.append((0.5, sum(w * v for w, v in pp) / sum(w for w, _ in pp)))
+    elif _longest_prefill_failed(r, failed):
+        parts.append((0.5, 0.0))
     elif best_prefill(r):
         parts.append((0.5, min(1.0, math.log(max(1.0, best_prefill(r))) / math.log(cfg.agent_prefill_ref))))
     if r.get("eval_avg_sec") is not None:
