@@ -124,7 +124,9 @@ def _docker_ready(cfg):
 
 def _docker_cmd(cfg, name, td):
     mem = max(256, cfg.eval_code_mem_mb)
-    return ["docker", "run", "--rm", "-i", "--name", name, "--label", f"{LABEL}=1",
+    # v2.4.4: no --rm, so a container the kernel OOM-killed can still be inspected (State.OOMKilled); run_in_sandbox
+    # always removes it, and cleanup_orphans() catches any left behind by a crash
+    return ["docker", "run", "-i", "--name", name, "--label", f"{LABEL}=1",
             "--network", "none",
             "--memory", f"{mem}m", "--memory-swap", f"{mem}m", "--cpus", "1", "--pids-limit", "256",
             "--ulimit", "nofile=256:256", "--ulimit", "core=0",
@@ -147,6 +149,51 @@ def _subprocess_cmd(cfg, td):
     if _can_unshare():
         cmd = ["unshare", "-rn"] + cmd
     return cmd, env
+
+
+# v2.4.4: who is to blame when the runner reports no result. Infrastructure is recognised POSITIVELY (these and only
+# these are "sandbox error: ...", an API error: not cached, asked again); everything else is the program's own
+# failure (a wrong answer, cached). Docker exits 125 when it cannot create/start the container (image, disk, OCI
+# runtime), 126/127 when the command cannot run; an unreachable daemon exits 1 with one of the messages below.
+DOCKER_CLI_FAIL = (125, 126, 127)
+INFRA_PATTERNS = ("cannot connect to the docker daemon", "failed to connect to the docker api",
+                  "is the docker daemon running", "error during connect", "no space left on device",
+                  "unable to find image", "pull access denied", "manifest unknown", "no such image",
+                  "error response from daemon", "oci runtime", "error during container init",
+                  "permission denied while trying to connect")
+MEMORY_EXCEEDED = "memory limit exceeded"
+
+
+def _docker_oom(name):
+    """True when the kernel OOM-killed the container (Docker's State.OOMKilled), else False (also when unknown)."""
+    try:
+        out = subprocess.run(["docker", "inspect", "-f", "{{.State.OOMKilled}}", name], capture_output=True, text=True,
+                             timeout=30).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return out == "true"
+
+
+def _docker_rm(name):
+    try:
+        subprocess.run(["docker", "rm", "-f", name], capture_output=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def classify_no_result(rc, stderr, docker, oom):
+    """(ok=False, reason) when the runner printed no result line. 'sandbox error: ...' only for the machine's failures
+    (Docker could not start or reach the daemon, no space, image problems); a container the kernel OOM-killed is
+    'memory limit exceeded'; a runner killed or ended by the program is the program's failure too."""
+    tail = (stderr.strip().splitlines() or ["no output"])[-1][:200]
+    low = stderr.lower()
+    if oom:
+        return False, MEMORY_EXCEEDED
+    if any(p in low for p in INFRA_PATTERNS) or (docker and rc in DOCKER_CLI_FAIL):
+        return False, f"sandbox error: {tail}"
+    if rc is not None and (rc < 0 or rc == 137):
+        return False, f"program killed the sandbox runner (exit {rc})"
+    return False, f"no result from the sandbox runner (exit {rc}): {tail}"
 
 
 def run_in_sandbox(cfg, program, mode, tests, per_test_timeout):
@@ -184,25 +231,30 @@ def run_in_sandbox(cfg, program, mode, tests, per_test_timeout):
                     pass
         proc = subprocess.Popen(cmd, cwd=td, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, start_new_session=(os.name == "posix"), **drop)
+        oom = False
         try:
-            out, err = proc.communicate(input=payload, timeout=total)
-        except subprocess.TimeoutExpired:
-            if docker:
-                subprocess.run(["docker", "kill", name], capture_output=True)
-                subprocess.run(["docker", "rm", "-f", name], capture_output=True)
             try:
-                os.killpg(proc.pid, signal.SIGKILL) if os.name == "posix" else proc.kill()
-            except (OSError, ProcessLookupError):
-                pass
-            proc.communicate()
-            return False, "sandbox timeout"
-    prefix = "@@RESULT@@" + nonce + ":"
-    for line in reversed(out.decode("utf-8", "replace").splitlines()):
-        if line.startswith(prefix):
-            res = json.loads(line[len(prefix):])
-            return bool(res.get("ok")), res.get("reason", "")
-    tail = (err.decode("utf-8", "replace").strip().splitlines() or ["no output"])[-1][:200]
-    return False, f"sandbox error: {tail}"
+                out, err = proc.communicate(input=payload, timeout=total)
+            except subprocess.TimeoutExpired:
+                if docker:
+                    subprocess.run(["docker", "kill", name], capture_output=True)
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL) if os.name == "posix" else proc.kill()
+                except (OSError, ProcessLookupError):
+                    pass
+                proc.communicate()
+                return False, "sandbox timeout"
+            prefix = "@@RESULT@@" + nonce + ":"
+            for line in reversed(out.decode("utf-8", "replace").splitlines()):
+                if line.startswith(prefix):
+                    res = json.loads(line[len(prefix):])
+                    return bool(res.get("ok")), res.get("reason", "")
+            if docker and proc.returncode == 137:
+                oom = _docker_oom(name)
+        finally:
+            if docker:
+                _docker_rm(name)
+    return classify_no_result(proc.returncode, err.decode("utf-8", "replace"), docker, oom)
 
 
 # --------------------------------------------------------------------------- #
