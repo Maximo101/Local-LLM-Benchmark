@@ -35,6 +35,13 @@ Fixes from a read-only review of the v2.4.2 / v2.4.3 server runs (`20261202_1233
   They are now API errors too: never stored, never served from an older cache, and asked once more when the server
   answers (like an outage). The same rule applies to the LiveCodeBench local re-grade.
 * Rule: a record is cached only if no attempt ended in an error and its grading did not fail.
+* **Who failed, the model or the machine:** only real infrastructure failures are `sandbox error` (the Docker daemon
+  not reachable, the container failing to start, no space left on device, image problems; recognised from Docker's
+  exit codes 125-127 and its error messages), plus `sandbox timeout` (the sandbox's overall limit) and `grader error`.
+  A program the kernel OOM-killed (Docker `State.OOMKilled`) is `memory limit exceeded`, and a program that kills its
+  own sandbox runner is its own failure: both are wrong answers, cached as before, and never count towards
+  `EVAL_MAX_CONSEC_ERRORS`. To read `State.OOMKilled` the sandbox container is no longer started with `--rm`; it is
+  removed right after the program ends (and `cleanup_orphans()` still removes any left by a crash).
 
 ### 🧪 LiveCodeBench private tests
 * When a problem's private tests could not be read or decoded, the item was silently graded on its public tests only
@@ -48,7 +55,8 @@ Fixes from a read-only review of the v2.4.2 / v2.4.3 server runs (`20261202_1233
 * Removed a stray file from the working tree.
 
 ### 🛡️ Security
-* No change to the sandbox boundary. The grader runner (`sandbox_runner.py`) only changed its number comparison.
+* No change to the sandbox boundary (same Docker isolation flags; `--rm` is replaced by an explicit removal after
+  each program). The grader runner (`sandbox_runner.py`) only changed its number comparison.
 * Open (not in this release, see the review): forging the HumanEval/MBPP end-of-program sentinel from inside the
   program, and the subprocess sandbox's limits (process escape with `setsid`, no process limit, network when
   `unshare` is blocked). Use `EVAL_CODE_SANDBOX=docker`.
