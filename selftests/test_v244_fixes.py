@@ -367,3 +367,91 @@ def test_trunc_cause_uses_the_attempt_that_was_cut_off():
     assert dr._trunc_cause(rec) == "max_tokens"
     rec["attempts"][1] = {"mode": "no-think", "end": "length", "tokens": 8192}
     assert dr._trunc_cause(rec) == "no_think"
+
+
+# --------------------------------------------------------------------------- F3 follow-up: who failed, model or machine
+
+from llmbench.evals import sandbox as sandbox_mod  # noqa: E402
+
+DAEMON_DOWN = ("failed to connect to the docker API at unix:///var/run/docker.sock; check if the path is correct and if "
+               "the daemon is running: dial unix /var/run/docker.sock: connect: no such file or directory")
+
+
+@pytest.mark.parametrize("rc,stderr,docker,oom,reason,infra", [
+    (137, "", True, True, "memory limit exceeded", False),                           # kernel OOM kill: the program's
+    (137, "", True, False, "program killed the sandbox runner (exit 137)", False),   # it killed its own runner
+    (-9, "", False, False, "program killed the sandbox runner (exit -9)", False),    # same, subprocess sandbox
+    (1, "Traceback ...\nFileNotFoundError: out", True, False, "no result from the sandbox runner", False),
+    (1, DAEMON_DOWN, True, False, "sandbox error: failed to connect to the docker API", True),   # docker CLI >= 25
+    (1, "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?", True,
+     False, "sandbox error: Cannot connect", True),                                 # older docker CLI
+    (125, "docker: Error response from daemon: failed to create task", True, False, "sandbox error:", True),
+    (125, "Unable to find image 'x:1' locally", True, False, "sandbox error:", True),
+    (1, "OSError: [Errno 28] No space left on device", False, False, "sandbox error:", True),
+])
+def test_no_result_is_blamed_on_the_right_side(rc, stderr, docker, oom, reason, infra):
+    ok, why = sandbox_mod.classify_no_result(rc, stderr, docker, oom)
+    assert ok is False and why.startswith(reason)
+    assert infra_failure(why) is infra and reask_worthy(why) is infra
+
+
+class _FakeProc:
+    def __init__(self, rc, stderr):
+        self.returncode, self._err, self.pid = rc, stderr.encode(), 999999
+
+    def communicate(self, input=None, timeout=None):
+        return b"", self._err
+
+
+def _fake_docker(monkeypatch, rc, stderr, oom):
+    calls = []
+
+    def fake_run(cmd, *a, **k):
+        calls.append(cmd[:2])
+        return types.SimpleNamespace(returncode=0, stdout="true\n" if oom else "false\n", stderr="")
+    monkeypatch.setattr(sandbox_mod.subprocess, "Popen", lambda *a, **k: _FakeProc(rc, stderr))
+    monkeypatch.setattr(sandbox_mod.subprocess, "run", fake_run)
+    return calls
+
+
+def test_oom_killed_program_is_a_wrong_answer(monkeypatch):
+    cfg = types.SimpleNamespace(eval_sandbox_resolved="docker", eval_code_mem_mb=2048,
+                                eval_code_docker_image="python:3.11-slim")
+    calls = _fake_docker(monkeypatch, 137, "", oom=True)
+    assert sandbox_mod.run_in_sandbox(cfg, "x = 1\n", "script", [], 5) == (False, "memory limit exceeded")
+    assert ["docker", "inspect"] in calls and ["docker", "rm"] in calls          # inspected, then removed
+    assert "--rm" not in sandbox_mod._docker_cmd(cfg, "n", "/tmp")               # else State.OOMKilled is gone
+
+
+def test_daemon_failure_is_infrastructure(monkeypatch):
+    cfg = types.SimpleNamespace(eval_sandbox_resolved="docker", eval_code_mem_mb=2048,
+                                eval_code_docker_image="python:3.11-slim")
+    _fake_docker(monkeypatch, 1, DAEMON_DOWN, oom=False)
+    ok, why = sandbox_mod.run_in_sandbox(cfg, "x = 1\n", "script", [], 5)
+    assert ok is False and why.startswith("sandbox error") and reask_worthy(why)
+
+
+def _he_items(n):
+    row = {"task_id": "HE", "entry_point": "f", "prompt": "def f():\n", "test": "def check(c): assert c() == 1\n"}
+    return [{"id": f"HumanEval/{i}", "prompt": "f", "row": dict(row, task_id=f"HumanEval/{i}")} for i in range(n)]
+
+
+def test_memory_failures_are_cached_and_never_count_as_consecutive_errors(tmp_path, monkeypatch):
+    cfg = load_config()
+    cfg.eval_max_consec_errors = 2
+    monkeypatch.setattr(grading, "run_in_sandbox", lambda *a, **k: (False, "memory limit exceeded"))
+    answer = _reply("```python\ndef f():\n    return [0] * 10 ** 12\n```")
+    dr, recs, _ = _run(cfg, tmp_path, "humaneval", _he_items(4), _Transport([answer] * 4))
+    assert len(recs) == 4 and not dr._aborted                                   # 4 in a row did not stop the dataset
+    assert all(r["api_error"] is False and r["correct"] is False for r in recs)
+    assert dr.tally.errors == 0 and dr.tally.consec == 0
+    assert len(_stored(tmp_path)) == 4                                          # wrong answers, cached as before
+
+
+def test_daemon_failures_are_api_errors_and_not_cached(tmp_path, monkeypatch):
+    cfg = load_config()
+    monkeypatch.setattr(grading, "run_in_sandbox", lambda *a, **k: (False, f"sandbox error: {DAEMON_DOWN[:80]}"))
+    answer = _reply("```python\ndef f():\n    return 1\n```")
+    dr, recs, _ = _run(cfg, tmp_path, "humaneval", _he_items(2), _Transport([answer] * 2))
+    assert all(r["api_error"] is True for r in recs) and dr.tally.errors == 2
+    assert _stored(tmp_path) == []
