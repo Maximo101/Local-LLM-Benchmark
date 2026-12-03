@@ -528,6 +528,8 @@ class DatasetRun:
                 code = extract_code(text, ep)
                 if code:
                     rec["code"] = code
+            if self.key == "livecodebench" and item.get("tests") is not None:
+                rec["tests_n"] = len(item["tests"])          # v2.4.4: how many tests the verdict rests on
             notes = self._notes(item, attempts, gen["salvaged"], gen["forced"])
             if check is not None:
                 if err is not None or infra:   # the server failed, not the model: keep the cached answer, no verdict

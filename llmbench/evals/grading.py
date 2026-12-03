@@ -38,7 +38,14 @@ class _SafeUnpickler(pickle.Unpickler):
         raise pickle.UnpicklingError(f"blocked global {module}.{name}")
 
 
+class TestLoadError(Exception):
+    """v2.4.4: a problem's tests could not be read. The item is not graded (grading on the public tests alone would
+    be an easier test) and not cached: the record is an API error with a 'test load error' reason."""
+
+
 def _decode_lcb_private(raw):
+    """Private tests from the dataset column. Empty column -> [] (the problem has none). A non-empty value that cannot
+    be decoded raises TestLoadError (v2.4.4: it used to return [] and grade on the public tests only)."""
     if not raw:
         return []
     try:
@@ -48,8 +55,8 @@ def _decode_lcb_private(raw):
     try:
         obj = _SafeUnpickler(io.BytesIO(zlib.decompress(base64.b64decode(raw)))).load()
         return json.loads(obj) if isinstance(obj, (str, bytes)) else obj
-    except Exception:
-        return []
+    except Exception as e:
+        raise TestLoadError(f"private tests could not be decoded ({e.__class__.__name__})") from e
 
 
 def lcb_tests(cfg, item):
@@ -58,8 +65,8 @@ def lcb_tests(cfg, item):
         pub = json.loads(item["row"].get("public_test_cases") or "[]")
         try:
             raw = item["ds"].select_columns(["private_test_cases"])[item["idx"]]["private_test_cases"]
-        except Exception:
-            raw = ""
+        except Exception as e:
+            raise TestLoadError(f"private tests could not be read ({e.__class__.__name__}: {e})") from e
         priv = _decode_lcb_private(raw)
         cap = cfg.eval_lcb_max_tests
         if cap and len(pub) + len(priv) > cap:
@@ -117,7 +124,10 @@ def grade_item(cfg, key, item, text, finish=None):
         ok, why = run_in_sandbox(cfg, mbpp_program(item["row"], code), "script", [], t)
     else:
         code = extract_code(text)
-        tests = lcb_tests(cfg, item)
+        try:
+            tests = lcb_tests(cfg, item)
+        except TestLoadError as e:
+            return False, None, f"test load error: {e}"
         if not tests:
             return False, None, "no test cases available"
         ok, why = run_in_sandbox(cfg, lcb_program(item, code), item["mode"], tests, t)
