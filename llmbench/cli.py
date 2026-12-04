@@ -32,7 +32,7 @@ from .reporting.json_out import json_paths, write_json
 from .reporting.markdown import render_markdown
 from .pause import CONTROL, pause_path, read_pause
 from .pause import request as request_pause
-from .scoring import agent_notes, blank, finalize
+from .scoring import agent_notes, blank, finalize, tie_lines
 from .speed import bench_model
 from .telemetry import HaCpuPoller, HostMeter, detect_hardware, open_gpu_monitor
 
@@ -495,6 +495,8 @@ def _run(args, cfg, stamp, info):
     finalize(st.results, cfg)
     for note in agent_notes(st.results):               # e.g. long-ctx left out of the Agent composite this run
         print(f"[note] {note}")
+    for i, line in enumerate(tie_lines(st.results)):   # display only: ranks closer than one long-ctx miss
+        print(("[note] " if i == 0 else "       ") + line)
     status.update(force=True, phase="writing results", model=None, dataset=None, done=None, total=None)
     try:
         _write_outputs(args, cfg, st, stamp, info, evals_only)

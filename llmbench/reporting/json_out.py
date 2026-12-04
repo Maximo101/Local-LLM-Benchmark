@@ -69,7 +69,9 @@ _GROUPS = {
                "rank_state", "rank_reason",
                # v2.3: the Agent score's parts
                "agent_composite_pct", "agent_longctx_pct", "agent_ctx_usable", "agent_ctx_factor", "agent_borderline",
-               "agent_basis"],
+               "agent_basis",
+               # review F5 (display only): Agent points one more long-ctx miss costs; tie group within that distance
+               "agent_miss_cost", "agent_tie_group"],
     "launch": ["kv_type", "flash_attn", "ngl", "n_cpu_moe", "ubatch", "batch", "parallel", "mmproj", "jinja",
                "override_tensor", "kv_unified"],
     "gguf": ["gguf_gb", "mmproj_gb", "bpw", "gguf_arch", "attn_type", "n_layers", "full_attn_layers", "swa_layers",

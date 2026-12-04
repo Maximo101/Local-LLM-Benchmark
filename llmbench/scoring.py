@@ -636,8 +636,110 @@ def _fill_budget(results, cfg):
             r["eligible"] = False
 
 
-def finalize(results, cfg):
-    """Derive params/quant/VRAM%/efficiency, the ranking scores and the budget checks."""
+def _miss_basis(r, cfg, all_rows, pool):
+    """The long-ctx lengths (labels) this model's composite uses, as agent.basis() decides them for the run."""
+    from . import agent
+    if getattr(cfg, "agent_longctx_basis", "common") == "common":
+        lengths, _ = agent.common_lengths(pool)
+    else:
+        lengths = agent.basis_labels(cfg, all_rows)
+    return agent.row_lengths(r, lengths)
+
+
+def one_miss_cost(results, cfg):
+    """{model: (Agent points one more missed long-context retrieval would cost, dropped)} for every ranked model whose
+    composite has a long-ctx part. Display only (review F5): the run's own scoring is re-run on a COPY of the rows with
+    one retrieval fewer at the model's strongest basis length (most hits; ties: the longer), so the figure follows the
+    run's settings (trials x keys, weights, tie zone, span, speed weight). `dropped` = that miss would take the model's
+    Agent score away (it falls below AGENT_CTX_PASS_PCT); the cost is then not a tie distance."""
+    import copy
+    ok = [r for r in results if r.get("status") == "ok"]
+    pool = [r for r in ok if r.get("score_agent") is not None and r.get("rank_state") == "ranked"]
+    out = {}
+    for r in pool:
+        if r.get("agent_longctx_pct") is None:            # no long-ctx part in this model's composite
+            continue
+        own = _miss_basis(r, cfg, ok, pool)
+        if not own:
+            continue
+        default_n = cfg.longctx_trials * cfg.longctx_keys
+        hits = {l: (r[f"longctx_{l}_pct"] * (r.get(f"longctx_{l}_n") or default_n) / 100,
+                    r.get(f"longctx_{l}_n") or default_n) for l in own}
+        label = max(own, key=lambda l: (round(hits[l][0]), own.index(l)))
+        h, n = hits[label]
+        if h < 1:
+            continue
+        rows = copy.deepcopy(results)
+        twin = next(x for x in rows if x.get("model") == r["model"])
+        twin[f"longctx_{label}_pct"] = 100.0 * (round(h) - 1) / n
+        finalize(rows, cfg, ties=False)
+        if twin.get("score_agent") is None:
+            out[r["model"]] = (None, True)
+        else:
+            out[r["model"]] = (max(0.0, r["score_agent"] - twin["score_agent"]), False)
+    return out
+
+
+def _fill_ties(results, cfg):
+    """Display only (review F5): agent_miss_cost per ranked model, and agent_tie_group for models whose Agent scores
+    are closer than one long-context miss. Walking the ranking, a model joins the group above it when its gap to the
+    next-higher model is below the larger one-miss cost of the two (groups can chain). Groups of one get None.
+    Scores are never touched."""
+    for r in results:
+        r["agent_miss_cost"] = r["agent_tie_group"] = None
+    cost = one_miss_cost(results, cfg)
+    ranked = sorted((r for r in results if r.get("status") == "ok" and r.get("score_agent") is not None
+                     and r.get("rank_state") == "ranked"), key=lambda r: -r["score_agent"])
+    for r in ranked:
+        c, dropped = cost.get(r["model"], (None, False))
+        r["agent_miss_cost"] = round(c, 2) if c is not None else None
+    groups, cur = [], [ranked[0]] if ranked else []
+    for a, b in zip(ranked, ranked[1:]):
+        ca, cb = a["agent_miss_cost"], b["agent_miss_cost"]
+        limit = max([c for c in (ca, cb) if c is not None], default=None)
+        if limit is not None and a["score_agent"] - b["score_agent"] < limit:
+            cur.append(b)
+        else:
+            groups.append(cur)
+            cur = [b]
+    if cur:
+        groups.append(cur)
+    g = 0
+    for grp in groups:
+        if len(grp) > 1:
+            g += 1
+            for r in grp:
+                r["agent_tie_group"] = g
+
+
+def tie_lines(results):
+    """Log lines naming the Agent-score tie groups (agent_tie_group), best rank first."""
+    ranked = sorted((r for r in results if r.get("score_agent") is not None and r.get("rank_state") == "ranked"),
+                    key=lambda r: -r["score_agent"])
+    pos = {r["model"]: i + 1 for i, r in enumerate(ranked)}
+    costs = [r["agent_miss_cost"] for r in ranked if r.get("agent_miss_cost")]
+    if not costs:
+        return []
+    lines = [f"Agent score ties: one more missed long-context retrieval costs a model {min(costs):.1f}-{max(costs):.1f} "
+             "points in this run, so models closer than that are within the noise of the long-context test "
+             "(scores unchanged):"]
+    groups = {}
+    for r in ranked:
+        if r.get("agent_tie_group"):
+            groups.setdefault(r["agent_tie_group"], []).append(r)
+    if not groups:
+        return [lines[0].replace(", so models closer than that are within the noise of the long-context test "
+                                 "(scores unchanged):", "; no two adjacent models are that close.")]
+    for g, rs in sorted(groups.items()):
+        a, b = pos[rs[0]["model"]], pos[rs[-1]["model"]]
+        lines.append(f"  #{a}-#{b} tied ({rs[0]['score_agent']:.2f} to {rs[-1]['score_agent']:.2f}): "
+                     + ", ".join(r["model"] for r in rs))
+    return lines
+
+
+def finalize(results, cfg, ties=True):
+    """Derive params/quant/VRAM%/efficiency, the ranking scores and the budget checks. ties=True also marks the Agent
+    score's tie groups (display only; _fill_ties runs finalize on copies with ties=False)."""
     from .modelinfo import max_ctx_at
     # Typical server RAM of models launched fully on the GPU (CUDA context, pinned buffers, leftover mapped pages)
     ov = [r["ram_proc_gb"] for r in results if r["status"] == "ok" and r["offload"] == "none"
@@ -663,4 +765,6 @@ def finalize(results, cfg):
     _fill_budget(results, cfg)               # before the Agent score: the bar is the best ELIGIBLE model
     _fill_agent_scores(results, cfg)
     _fill_sweet(results, cfg)
+    if ties:
+        _fill_ties(results, cfg)
     return results
