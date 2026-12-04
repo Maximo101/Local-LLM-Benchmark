@@ -172,6 +172,10 @@ a run JSON use `tool.version`, never `tool.name`.
 - `longctx.py`: needle haystack, `run_longctx`, `borderline`.
 - `sandbox.py` + `sandbox_runner.py`: run model-written code (Docker or restricted subprocess). `sandbox_runner.py`
   executes INSIDE the sandbox and is never imported by the tool.
+  Subprocess mode: `unshare -rn` required unless `EVAL_CODE_SANDBOX_ALLOW_NETWORK=true`; the runner is a child
+  subreaper with RLIMIT_NPROC (own count under `unshare -r`); without a user namespace the limit is per user, so
+  `run_in_sandbox` grades programs one at a time (`_SHARED_NPROC_LOCK`). Tests that need the opt-in use the
+  `sandbox_network_opt_in` fixture (`selftests/conftest.py`, not autouse).
 - `cache.py`: per-question `ResultCache`, `model_fingerprint`, `question_key`, `budget_free_key`, `fits_budget`,
   `GRADER_VERSION`, `SanityCheck`, `build_changes`. Per-dataset `DATASET_GRADER_VERSION` (LiveCodeBench 2.1.2).
   v2.4.5: the question / budget-free / response keys hold only what changes the REPLY; `grading_key` (grader version
@@ -185,7 +189,8 @@ a run JSON use `tool.version`, never `tool.name`.
 - `scoring.py`: `FIELDS` (= CSV header), `blank`, `finalize()` and its helpers `_fill_agent_scores` ->
   `_fill_agent_scores_core` (tie-zone bar from fully judged models) + `_fill_rank_states`, `_apply_sq_basis`,
   `_fill_budget`, `_fill_sweet`, `speed_factor`. Display only (review F5): `one_miss_cost`, `_fill_ties`
-  (`agent_miss_cost`, `agent_tie_group`; finalize(ties=False) for the re-scored copies), `tie_lines` (log / `--rescore`).
+  (`agent_miss_cost`, `agent_tie_with` = the next-lower model, pairwise and not transitive; finalize(ties=False) for
+  the re-scored copies), `tie_lines` (log / `--rescore`).
 - `agent.py` (pure logic): Agent composite, usable context, context curve, tool minimum, exclusion rules,
   `basis_labels`, `row_lengths`, `lc_value`, `lc_n`.
 
