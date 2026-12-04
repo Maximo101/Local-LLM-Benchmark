@@ -161,7 +161,7 @@ def test_resume_without_a_run_says_what_to_do(monkeypatch, tmp_path, server, cap
 
 # --------------------------------------------------------------------------- outages
 def test_is_outage_tells_the_server_from_the_model():
-    assert is_outage("api error: connection error: Cannot connect to host 192.168.2.200:8000")
+    assert is_outage("api error: connection error: Cannot connect to host 192.168.1.50:8000")
     assert is_outage("api error: HTTP 503: llama-swap is restarting") and is_outage("HTTP 502: bad gateway")
     assert not is_outage("api error: timeout after 600s") and not is_outage("HTTP 400: request exceeds the context")
     assert not is_outage("") and not is_outage(None)

@@ -86,7 +86,7 @@ def _pick(vals, key):
 
 def clean_host(v):
     """UI_HOST as an address to listen on: a URL or host:port written there is cut down to the host
-    ("http://192.168.2.200:41010/" -> "192.168.2.200"); "[::1]" -> "::1"."""
+    ("http://192.168.1.50:41010/" -> "192.168.1.50"); "[::1]" -> "::1"."""
     v = (v or "").strip()
     if "://" in v:
         v = v.split("://", 1)[1]

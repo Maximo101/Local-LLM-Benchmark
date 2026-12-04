@@ -563,12 +563,12 @@ def test_page_serves_the_newest_dashboard_and_warns_when_remote(ui, monkeypatch)
 
 def test_ui_host_url_is_cut_to_the_address(tmp_path, monkeypatch):
     from llmbench.ui import server
-    for raw, want in [("http://192.168.2.200", "192.168.2.200"), ("http://192.168.2.200:41010/", "192.168.2.200"),
-                      ("192.168.2.200:41010", "192.168.2.200"), ("0.0.0.0", "0.0.0.0"), ("[::1]:41010", "::1"),
+    for raw, want in [("http://192.168.1.50", "192.168.1.50"), ("http://192.168.1.50:41010/", "192.168.1.50"),
+                      ("192.168.1.50:41010", "192.168.1.50"), ("0.0.0.0", "0.0.0.0"), ("[::1]:41010", "::1"),
                       ("::", "::"), ("https://myserver.local/x?y", "myserver.local")]:
         assert server.clean_host(raw) == want, raw
     from llmbench.envspec import _value_problem
-    assert "192.168.2.200" in _value_problem("http://192.168.2.200", "str", "UI_HOST")
+    assert "192.168.1.50" in _value_problem("http://192.168.1.50", "str", "UI_HOST")
     assert _value_problem("0.0.0.0", "str", "UI_HOST") is None
 
 
