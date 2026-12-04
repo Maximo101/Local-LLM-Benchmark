@@ -25,3 +25,21 @@ __pycache__/
 # Personal scratch files
 .REVIEW.md
 .sh
+
+# Run outputs written outside results/ (OUTPUT_DIR / EVAL_RESULT_CACHE_DIR pointing elsewhere, or a stray copy): the
+# same rule as results/ - model replies, reference answers (GPQA!) and local paths are never published
+eval_details_*.jsonl
+batch_probe_*_details.jsonl
+cache/
+*.rows.json
+run_status.json
+.benchmark_run.json
+run_control.json
+
+# The maintainer's workspace files live one level above this repo; never commit copies of them
+AGENTS.md
+.agents/
+references/
+
+# Offline bundles and backups
+*.zip
