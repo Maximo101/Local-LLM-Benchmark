@@ -620,16 +620,13 @@ const lbMark = {id:'lbMark', afterDatasetsDraw(chart){
     c.fillStyle = hl ? HLRED() : TH.text; c.font = (hl?'700 ':'600 ')+(bar.width < 26 ? 10 : 12)+'px sans-serif'; c.textAlign = 'center'; c.textBaseline = 'bottom';
     c.fillText(v.toFixed(v%1 && bar.width >= 34 ? 1 : 0), bar.x, Math.min(bar.y, o!=null ? y.getPixelForValue(o) : bar.y) - 4);
   });
-  // review F5 (display only): a bracket over models whose Agent scores are closer than one long-context miss
+  // review F5 (display only): '\u2248' between two neighbours whose Agent scores are closer than one long-context
+  // miss. Pairwise, not transitive: each mark joins exactly the two bars it sits between.
   if (d.tie){
-    const bars = chart.getDatasetMeta(0).data, groups = {};
-    d.tie.forEach((g,i) => { if (g!=null) (groups[g] = groups[g] || []).push(i); });
-    Object.values(groups).forEach(ix => {
-      const a = bars[ix[0]], b = bars[ix[ix.length-1]], x0 = a.x - a.width/2, x1 = b.x + b.width/2, yy = chart.chartArea.top - 24;   // above the value labels
-      c.strokeStyle = TH.text; c.lineWidth = 1.5; c.beginPath(); c.moveTo(x0, yy+6); c.lineTo(x0, yy); c.lineTo(x1, yy); c.lineTo(x1, yy+6); c.stroke();
-      c.fillStyle = TH.text; c.font = '600 11px sans-serif'; c.textAlign = 'center'; c.textBaseline = 'bottom';
-      c.fillText('\u2248 tie: closer than one long-ctx miss', (x0+x1)/2, yy - 2);
-    });
+    // one glyph in the gap between the two bars (no connecting line: marks must not read as a chain)
+    const bars = chart.getDatasetMeta(0).data, yy = chart.chartArea.top - 6;
+    c.fillStyle = TH.text; c.font = '700 16px sans-serif'; c.textAlign = 'center'; c.textBaseline = 'bottom';
+    d.tie.forEach((t,i) => { if (t && bars[i+1]) c.fillText('\u2248', (bars[i].x + bars[i+1].x)/2, yy); });
   }
   c.restore();
 }};
@@ -652,19 +649,22 @@ function renderLeaderboard(rows){
   if (!box('lb', items, window.innerWidth <= 900 ? 380 : 460)) return;
   $('b_lb').style.minWidth = (items.length*30 + 90) + 'px';          // a phone scrolls the chart sideways instead of squeezing the bars
   const colors = items.map(m => colorFor('SCORE', m[k], 'chart') || tpsColor(m.avg_tps));
-  // review F5: tie groups are on the Agent score, so they are drawn only when ranking by it
-  const tie = mode==='score' && items.some(m => m.agent_tie_group!=null) ? items.map(m => m.agent_tie_group ?? null) : null;
+  // review F5: ties are on the Agent score, so they are drawn only when ranking by it; a mark needs both neighbours on
+  // screen (a filtered-out model in between breaks it)
+  const tie = mode==='score' && items.some(m => m.agent_tie_with!=null)
+    ? items.map((m,i) => i+1 < items.length && m.agent_tie_with === items[i+1].model) : null;
   if (tie){ const costs = items.map(m => m.agent_miss_cost).filter(v => v!=null && v > 0);
-    $('lbsub').innerHTML += ` <span class="tipd" data-tip="${esc('Display only: the run is re-scored with one more missed long-context retrieval for each model; models whose Agent scores are closer than that cost (the larger of two neighbours) are bracketed as a tie. No score is changed.')}">\u2248 brackets</span> join models closer than one long-context miss` + (costs.length ? ` (${Math.min(...costs).toFixed(1)}&ndash;${Math.max(...costs).toFixed(1)} points in this run)` : '') + '.'; }
+    $('lbsub').innerHTML += ` <span class="tipd" data-tip="${esc('Display only: the run is re-scored with one more missed long-context retrieval for each model; two neighbours whose Agent scores are closer than the larger of their two costs get \u2248 between them. Pairwise, not transitive: models further apart are never linked through others. No score is changed.')}">\u2248</span> between two neighbouring bars: closer than one long-context miss` + (costs.length ? ` (${Math.min(...costs).toFixed(1)}&ndash;${Math.max(...costs).toFixed(1)} points in this run)` : '') + '.'; }
   const short = s => s.length > 30 ? s.slice(0,29)+'\u2026' : s;
   mk('c_lb', {type:'bar', plugins:[lbMark],
     data:{labels:items.map(m=>m.model), datasets:[{label:name, data:items.map(m=>m[k]), other:hasQ ? items.map(m=>m[ok]??null) : null, tie,
       backgroundColor:colors, borderColor:colors, borderWidth:1, borderRadius:3, maxBarThickness:64, categoryPercentage:.86, barPercentage:.92}]},
-    options:{layout:{padding:{top:tie ? 46 : 18}}, plugins:{legend:{display:false}, tooltip:{callbacks:{
+    options:{layout:{padding:{top:tie ? 24 : 18}}, plugins:{legend:{display:false}, tooltip:{callbacks:{
         label:c => { const m = items[c.dataIndex]; return [`${name}: ${fmtN(m[k])}`].concat(hasQ && m[ok]!=null ? [`${oname}: ${fmtN(m[ok])}`] : [])
           .concat(m.agent_composite_pct!=null ? [`Composite: ${m.agent_composite_pct.toFixed(1)}%`] : []).concat(m.avg_tps!=null ? [`${m.avg_tps.toFixed(1)} tok/s`] : [])
           .concat(m.eval_stage ? [`Funnel stage: ${m.eval_stage}`] : [])
-          .concat(tie && m.agent_tie_group!=null ? [`\u2248 tied with its neighbours (one long-ctx miss = ${fmtN(m.agent_miss_cost)} pts)`] : []); }}}},
+          .concat(tie && tie[c.dataIndex] ? [`\u2248 ${items[c.dataIndex+1].model} (one long-ctx miss = ${fmtN(m.agent_miss_cost)} pts)`] : [])
+          .concat(tie && c.dataIndex > 0 && tie[c.dataIndex-1] ? [`\u2248 ${items[c.dataIndex-1].model}`] : []); }}}},
       scales:{x:{grid:{display:false}, ticks:{autoSkip:false, maxRotation:60, minRotation:items.length > 6 ? 45 : 0, callback(v){ return short(this.getLabelForValue(v)); },
                  font:ctx=>({size:11, weight:isHlLabel(ctx.chart,ctx.index)?'700':'400'}), color:ctx=>isHlLabel(ctx.chart,ctx.index)?HLRED():TH.text}},
               y:{min:0, max:100, title:axTitle(name+' (0\u2013100)')}}}});

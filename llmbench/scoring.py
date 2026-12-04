@@ -681,65 +681,48 @@ def one_miss_cost(results, cfg):
 
 
 def _fill_ties(results, cfg):
-    """Display only (review F5): agent_miss_cost per ranked model, and agent_tie_group for models whose Agent scores
-    are closer than one long-context miss. Walking the ranking, a model joins the group above it when its gap to the
-    next-higher model is below the larger one-miss cost of the two (groups can chain). Groups of one get None.
-    Scores are never touched."""
+    """Display only (review F5): agent_miss_cost per ranked model, and agent_tie_with = the next-lower ranked model when
+    the two Agent scores are closer than the larger of their two one-miss costs. Pairwise and NOT transitive: each
+    link joins two neighbours only, so models further apart than one miss are never linked through others in
+    between. Scores are never touched."""
     for r in results:
-        r["agent_miss_cost"] = r["agent_tie_group"] = None
+        r["agent_miss_cost"] = r["agent_tie_with"] = None
     cost = one_miss_cost(results, cfg)
     ranked = sorted((r for r in results if r.get("status") == "ok" and r.get("score_agent") is not None
                      and r.get("rank_state") == "ranked"), key=lambda r: -r["score_agent"])
     for r in ranked:
-        c, dropped = cost.get(r["model"], (None, False))
+        c, _dropped = cost.get(r["model"], (None, False))
         r["agent_miss_cost"] = round(c, 2) if c is not None else None
-    groups, cur = [], [ranked[0]] if ranked else []
     for a, b in zip(ranked, ranked[1:]):
-        ca, cb = a["agent_miss_cost"], b["agent_miss_cost"]
-        limit = max([c for c in (ca, cb) if c is not None], default=None)
+        limit = max([c for c in (a["agent_miss_cost"], b["agent_miss_cost"]) if c is not None], default=None)
         if limit is not None and a["score_agent"] - b["score_agent"] < limit:
-            cur.append(b)
-        else:
-            groups.append(cur)
-            cur = [b]
-    if cur:
-        groups.append(cur)
-    g = 0
-    for grp in groups:
-        if len(grp) > 1:
-            g += 1
-            for r in grp:
-                r["agent_tie_group"] = g
+            a["agent_tie_with"] = b["model"]
 
 
 def tie_lines(results):
-    """Log lines naming the Agent-score tie groups (agent_tie_group), best rank first."""
+    """Log lines naming each adjacent pair of Agent scores closer than one long-context miss (agent_tie_with)."""
     ranked = sorted((r for r in results if r.get("score_agent") is not None and r.get("rank_state") == "ranked"),
                     key=lambda r: -r["score_agent"])
-    pos = {r["model"]: i + 1 for i, r in enumerate(ranked)}
     costs = [r["agent_miss_cost"] for r in ranked if r.get("agent_miss_cost")]
     if not costs:
         return []
-    lines = [f"Agent score ties: one more missed long-context retrieval costs a model {min(costs):.1f}-{max(costs):.1f} "
-             "points in this run, so models closer than that are within the noise of the long-context test "
-             "(scores unchanged):"]
-    groups = {}
-    for r in ranked:
-        if r.get("agent_tie_group"):
-            groups.setdefault(r["agent_tie_group"], []).append(r)
-    if not groups:
-        return [lines[0].replace(", so models closer than that are within the noise of the long-context test "
-                                 "(scores unchanged):", "; no two adjacent models are that close.")]
-    for g, rs in sorted(groups.items()):
-        a, b = pos[rs[0]["model"]], pos[rs[-1]["model"]]
-        lines.append(f"  #{a}-#{b} tied ({rs[0]['score_agent']:.2f} to {rs[-1]['score_agent']:.2f}): "
-                     + ", ".join(r["model"] for r in rs))
+    head = (f"Agent score ties: one more missed long-context retrieval costs a model {min(costs):.1f}-{max(costs):.1f} "
+            "points in this run")
+    pairs = [(i, a, ranked[i + 1]) for i, a in enumerate(ranked[:-1]) if a.get("agent_tie_with") == ranked[i + 1]["model"]]
+    if not pairs:
+        return [head + "; no two neighbours are that close."]
+    lines = [head + ". Neighbours closer than that are within the noise of the long-context test (pairwise, not "
+             "transitive; scores unchanged):"]
+    for i, a, b in pairs:
+        lim = max(c for c in (a.get("agent_miss_cost"), b.get("agent_miss_cost")) if c is not None)
+        lines.append(f"  #{i + 1} \u2248 #{i + 2}  {a['model']} {a['score_agent']:.2f} vs {b['model']} "
+                     f"{b['score_agent']:.2f}  (gap {a['score_agent'] - b['score_agent']:.2f} < {lim:.2f})")
     return lines
 
 
 def finalize(results, cfg, ties=True):
     """Derive params/quant/VRAM%/efficiency, the ranking scores and the budget checks. ties=True also marks the Agent
-    score's tie groups (display only; _fill_ties runs finalize on copies with ties=False)."""
+    score's adjacent ties (display only; _fill_ties runs finalize on copies with ties=False)."""
     from .modelinfo import max_ctx_at
     # Typical server RAM of models launched fully on the GPU (CUDA context, pinned buffers, leftover mapped pages)
     ov = [r["ram_proc_gb"] for r in results if r["status"] == "ok" and r["offload"] == "none"
