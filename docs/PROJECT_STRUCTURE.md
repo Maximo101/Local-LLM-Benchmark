@@ -184,7 +184,8 @@ a run JSON use `tool.version`, never `tool.name`.
 **Scoring**
 - `scoring.py`: `FIELDS` (= CSV header), `blank`, `finalize()` and its helpers `_fill_agent_scores` ->
   `_fill_agent_scores_core` (tie-zone bar from fully judged models) + `_fill_rank_states`, `_apply_sq_basis`,
-  `_fill_budget`, `_fill_sweet`, `speed_factor`.
+  `_fill_budget`, `_fill_sweet`, `speed_factor`. Display only (review F5): `one_miss_cost`, `_fill_ties`
+  (`agent_miss_cost`, `agent_tie_group`; finalize(ties=False) for the re-scored copies), `tie_lines` (log / `--rescore`).
 - `agent.py` (pure logic): Agent composite, usable context, context curve, tool minimum, exclusion rules,
   `basis_labels`, `row_lengths`, `lc_value`, `lc_n`.
 
@@ -287,9 +288,10 @@ Helpers other tests import: `test_pipeline.run_cli`, `test_v21.server`.
 
 | Changing | Look at |
 | --- | --- |
-| scoring, agent, depth, long-ctx basis | `test_units.py`, `test_v23_agent.py`, `test_v23_depth.py`, `test_v24.py`, `test_v244_fixes.py` (failed speed tests) |
+| scoring, agent, depth, long-ctx basis | `test_units.py`, `test_v23_agent.py`, `test_v23_depth.py`, `test_v24.py`, `test_v244_fixes.py` (failed speed tests), `test_review2_ties.py` (tie marker) |
 | evals, streaming, cache, think budget | `test_pipeline.py`, `test_streaming.py`, `test_think_budget.py`, `test_v21.py`, `test_v22.py`, `test_v236_runner.py`, `test_v237.py`, `test_v242_fixes.py`, `test_v244_fixes.py`, `test_v245_grading_key.py` |
 | funnel, tool calling, accuracy charts | `test_v233.py`, `test_v236_tools_funnel_charts.py` |
+| code sandbox (Docker flags, subprocess hardening), `wait_ready`, long-ctx resume | `test_review2_gaps.py`, `test_review2_sandbox.py`, `test_units.py` |
 | `--compare`, sanity check | `test_cache_compare.py` |
 | `--rescore`, `--forget-run`, `--estimate` | `test_v24.py` |
 | `--diff-runs` | `test_v241_rundiff.py` |
