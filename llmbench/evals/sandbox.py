@@ -30,6 +30,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import tempfile
 import uuid
 from pathlib import Path
@@ -202,7 +203,21 @@ def classify_no_result(rc, stderr, docker, oom):
     return False, f"no result from the sandbox runner (exit {rc}): {tail}"
 
 
+# Without `unshare -r` (EVAL_CODE_SANDBOX_ALLOW_NETWORK=true) RLIMIT_NPROC is counted per USER, so programs graded in
+# parallel would share one process limit and one program could push a neighbour over it. There, subprocess programs
+# run one at a time, which keeps the limit per program. With `unshare -rn` each runner has its own user namespace
+# and its own count, so programs still run in parallel.
+_SHARED_NPROC_LOCK = threading.Lock()
+
+
 def run_in_sandbox(cfg, program, mode, tests, per_test_timeout):
+    if cfg.eval_sandbox_resolved != "docker" and not _can_unshare():
+        with _SHARED_NPROC_LOCK:
+            return _run_in_sandbox(cfg, program, mode, tests, per_test_timeout)
+    return _run_in_sandbox(cfg, program, mode, tests, per_test_timeout)
+
+
+def _run_in_sandbox(cfg, program, mode, tests, per_test_timeout):
     """Run `program`. mode: 'script' (pass = exit 0 AND the end-of-program sentinel printed), 'stdin' or 'call'
     (graded per test). Thread-safe: every call uses its own temp dir, container name and nonce.
     Returns (ok, reason)."""
