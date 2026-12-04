@@ -1,5 +1,6 @@
 """Review F5 (display only): Agent scores closer than the cost of one more missed long-context retrieval are marked
-as ties (agent_tie_group), with the cost computed from the run's own settings (agent_miss_cost). No score changes."""
+as ties, pairwise between neighbours only (agent_tie_with = the next-lower model), with the cost computed from the
+run's own settings (agent_miss_cost). Not transitive. No score changes."""
 from __future__ import annotations
 
 import copy
@@ -49,7 +50,7 @@ def test_ties_never_change_a_score(cfg):
     finalize(plain, cfg, ties=False)
     for a, b in zip(rows, plain):
         extra = {k for k in a if a.get(k) != b.get(k)}
-        assert extra <= {"agent_miss_cost", "agent_tie_group"}, extra
+        assert extra <= {"agent_miss_cost", "agent_tie_with"}, extra
         assert a["score_agent"] == b["score_agent"] and a["rank_state"] == b["rank_state"]
 
 
@@ -68,21 +69,43 @@ def test_cost_is_measured_with_the_runs_own_settings(cfg):
     assert any(more[m][0] < c for m, (c, _) in base.items() if c > 0)
 
 
-def test_adjacent_chain(cfg, monkeypatch):
+def _scored(monkeypatch, cfg, scores_costs):
     rows = []
-    for name, s in (("a", 90.0), ("b", 88.0), ("c", 86.5), ("d", 85.0), ("e", 78.0), ("f", 77.0)):
+    for name, sc, _ in scores_costs:
         r = blank(name)
-        r.update(status="ok", score_agent=s, rank_state="ranked")
+        r.update(status="ok", score_agent=sc, rank_state="ranked")
         rows.append(r)
-    costs = {"a": 3.0, "b": 1.0, "c": 1.0, "d": 2.0, "e": None, "f": 0.5}
+    costs = {name: c for name, _, c in scores_costs}
     monkeypatch.setattr(scoring, "one_miss_cost", lambda results, cfg: {m: (c, c is None) for m, c in costs.items()})
     scoring._fill_ties(rows, cfg)
-    g = {r["model"]: r["agent_tie_group"] for r in rows}
-    # a-b: gap 2.0 < max(3, 1); b-c: 1.5 >= max(1, 1) breaks; c-d: 1.5 < max(1, 2) ; d-e: 7 >= 2; e-f: 1 >= 0.5
-    assert g == {"a": 1, "b": 1, "c": 2, "d": 2, "e": None, "f": None}
+    return rows
+
+
+def test_adjacent_pairs(cfg, monkeypatch):
+    rows = _scored(monkeypatch, cfg, [("a", 90.0, 3.0), ("b", 88.0, 1.0), ("c", 86.5, 1.0), ("d", 85.0, 2.0),
+                                      ("e", 78.0, None), ("f", 77.0, 0.5)])
+    # a-b: 2.0 < max(3, 1); b-c: 1.5 >= max(1, 1); c-d: 1.5 < max(1, 2); d-e: 7 >= 2; e-f: 1 >= 0.5
+    assert {r["model"]: r["agent_tie_with"] for r in rows} == {"a": "b", "b": None, "c": "d", "d": None, "e": None,
+                                                                 "f": None}
     assert rows[4]["agent_miss_cost"] is None                        # a miss that drops the score is not a distance
     lines = tie_lines(rows)
-    assert "0.5-3.0 points" in lines[0] and lines[1].startswith("  #1-#2 tied") and lines[2].startswith("  #3-#4 tied")
+    assert "0.5-3.0 points" in lines[0] and "not transitive" in lines[0]
+    assert lines[1].startswith("  #1 \u2248 #2  a 90.00 vs b 88.00  (gap 2.00 < 3.00)")
+    assert lines[2].startswith("  #3 \u2248 #4  c 86.50 vs d 85.00") and len(lines) == 3
+
+
+def test_ties_are_not_transitive(cfg, monkeypatch):
+    """x ~ y and y ~ z, but x and z are 3 points apart with a one-miss cost of 2: x is NOT marked as tied with z."""
+    rows = _scored(monkeypatch, cfg, [("x", 90.0, 2.0), ("y", 88.5, 2.0), ("z", 87.0, 2.0)])
+    by = {r["model"]: r for r in rows}
+    assert by["x"]["agent_tie_with"] == "y" and by["y"]["agent_tie_with"] == "z" and by["z"]["agent_tie_with"] is None
+    assert all("x" not in line or "z 87" not in line for line in tie_lines(rows))     # no line joins x and z
+
+
+def test_no_close_neighbours(cfg, monkeypatch):
+    rows = _scored(monkeypatch, cfg, [("p", 90.0, 1.0), ("q", 80.0, 1.0)])
+    assert tie_lines(rows) == ["Agent score ties: one more missed long-context retrieval costs a model 1.0-1.0 points "
+                               "in this run; no two neighbours are that close."]
 
 
 def test_a_miss_that_removes_the_score_is_not_a_tie_distance(cfg):
@@ -99,7 +122,7 @@ def test_a_miss_that_removes_the_score_is_not_a_tie_distance(cfg):
 def test_no_long_context_no_ties(cfg):
     rows = [_row("A-35B-A3B-Q4_K_M", {}, mmlu=96.0), _row("B-35B-A3B-Q4_K_M", {}, mmlu=95.0)]
     finalize(rows, cfg)
-    assert all(r["agent_miss_cost"] is None and r["agent_tie_group"] is None for r in rows)
+    assert all(r["agent_miss_cost"] is None and r["agent_tie_with"] is None for r in rows)
     assert tie_lines(rows) == []
 
 
@@ -108,4 +131,4 @@ def test_tie_fields_round_trip_through_the_json(cfg):
     finalize(rows, cfg)
     back = rows_from_json({"models": [_model_entry(r) for r in rows]})
     for a, b in zip(rows, back):
-        assert (a["agent_miss_cost"], a["agent_tie_group"]) == (b["agent_miss_cost"], b["agent_tie_group"])
+        assert (a["agent_miss_cost"], a["agent_tie_with"]) == (b["agent_miss_cost"], b["agent_tie_with"])
