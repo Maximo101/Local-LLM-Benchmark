@@ -184,7 +184,7 @@ def test_models_failing_min_ctx_are_not_evaluated(monkeypatch, tmp_path, server,
 
 
 # --------------------------------------------------------------------------- pipelined grading
-def test_grading_overlaps_generation(monkeypatch, tmp_path, server):
+def test_grading_overlaps_generation(monkeypatch, tmp_path, server, sandbox_network_opt_in):
     import time as _t
     import llmbench.evals.runner as runner
     real = runner.grade_item
@@ -195,7 +195,7 @@ def test_grading_overlaps_generation(monkeypatch, tmp_path, server):
     monkeypatch.setattr(runner, "grade_item", slow)
     six = lambda: fake_datasets.mbpp(6)
     code, _, doc = run_cli(monkeypatch, tmp_path, server, ["--evals-only"], datasets=["mbpp"], fake={"mbpp": six},
-                           EVAL_RESULT_CACHE="false", EVAL_SANDBOX_WORKERS="2")
+                           EVAL_RESULT_CACHE="false", EVAL_SANDBOX_WORKERS="2", **sandbox_network_opt_in.env)
     r = ev(doc["models"][0], "mbpp")
     assert code == 0 and r["pct"] == 100.0 and mock_server.STATE["max_in_flight"] == 1
     serial = 6 * (mock_server.LATENCY + 0.5)
@@ -349,7 +349,8 @@ def test_lcb_since_and_language_guard(cfg):
         dsmod.language_guard("livecodebench", [{"prompt": "숫자의 두 배를 출력하세요."}] * 5 + [{"prompt": "x"}] * 45)
 
 
-def test_auto_sandbox_no_longer_falls_back_silently(cfg, monkeypatch):
+def test_auto_sandbox_no_longer_falls_back_silently(cfg, monkeypatch, sandbox_network_opt_in):
+    sandbox_network_opt_in(cfg)
     monkeypatch.setattr(sandbox, "_docker_ready", lambda c: (False, "docker not found on PATH"))
     cfg.eval_code_sandbox = "auto"
     with pytest.raises(SystemExit) as e:

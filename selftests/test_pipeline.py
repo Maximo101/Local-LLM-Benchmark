@@ -57,10 +57,10 @@ def ev(model, key):
 
 
 # ---------------------------------------------------------------------------
-def test_full_run_sequential(monkeypatch, tmp_path, server):
+def test_full_run_sequential(monkeypatch, tmp_path, server, sandbox_network_opt_in):
     """speed phase + all 7 datasets, EVAL_CONCURRENCY=1 (the default)."""
     mock_server.STATE["flaky_503_left"] = 1
-    code, secs, doc = run_cli(monkeypatch, tmp_path, server, [])
+    code, secs, doc = run_cli(monkeypatch, tmp_path, server, [], **sandbox_network_opt_in.env)
     assert code == 0, "run failed"
     assert [m["status"] for m in doc["models"]] == ["ok", "ok"]
     m = doc["models"][0]

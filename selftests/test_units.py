@@ -203,8 +203,8 @@ def test_truncated_reply_never_gets_last_number_fallback(cfg):
 
 
 # --------------------------------- sandbox ---------------------------------
-def test_sandbox_selftest_all_pass(cfg):
-    sandbox.resolve_sandbox(cfg, run_selftest=False)
+def test_sandbox_selftest_all_pass(cfg, sandbox_network_opt_in):
+    sandbox.resolve_sandbox(sandbox_network_opt_in(cfg), run_selftest=False)
     results = sandbox.selftest(cfg)
     failed = [d for d, ok in results if not ok]
     if failed == ["outbound network is blocked"] and not sandbox._can_unshare():
@@ -214,8 +214,8 @@ def test_sandbox_selftest_all_pass(cfg):
     assert not failed, failed
 
 
-def test_sandbox_modes(cfg):
-    sandbox.resolve_sandbox(cfg, run_selftest=False)
+def test_sandbox_modes(cfg, sandbox_network_opt_in):
+    sandbox.resolve_sandbox(sandbox_network_opt_in(cfg), run_selftest=False)
     run = lambda *a: sandbox.run_in_sandbox(cfg, *a)
     assert run("assert 2 * 2 == 4\n", "script", [], 5) == (True, "")
     ok, why = run("import os\nos._exit(0)\n", "script", [], 5)          # quits before the end-of-program sentinel
@@ -229,9 +229,9 @@ def test_sandbox_modes(cfg):
     assert run("import json\nprint(json.dumps([1.0, 2]))\n", "call", [{"input": "", "output": "[1, 2.0]"}], 5)[0]
 
 
-def test_sandbox_does_not_leak_environment(cfg, monkeypatch):
+def test_sandbox_does_not_leak_environment(cfg, monkeypatch, sandbox_network_opt_in):
     monkeypatch.setenv("SERVER_API_KEY", "sekrit-token")
-    sandbox.resolve_sandbox(cfg, run_selftest=False)
+    sandbox.resolve_sandbox(sandbox_network_opt_in(cfg), run_selftest=False)
     code = "import os\nassert 'sekrit-token' not in str(dict(os.environ)), 'leaked'\n"
     assert sandbox.run_in_sandbox(cfg, code, "script", [], 5) == (True, "")
 

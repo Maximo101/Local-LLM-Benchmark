@@ -20,9 +20,6 @@ def _isolate_from_real_env(monkeypatch, tmp_path_factory):
     if not empty.exists():
         empty.write_text("# empty settings file for the selftests (see conftest.py)\n", encoding="utf-8")
     monkeypatch.setattr(config, "ENV_FILE", empty)
-    # The selftests run their own fixed programs (never model output) through the subprocess sandbox; on a machine
-    # where `unshare -rn` is blocked (AppArmor) that sandbox now refuses to run without this opt-in.
-    monkeypatch.setenv("EVAL_CODE_SANDBOX_ALLOW_NETWORK", "true")
 
 
 @pytest.fixture(autouse=True)
@@ -39,3 +36,19 @@ def _no_real_gpu_or_rapl(monkeypatch, tmp_path_factory):
     for mod in (cli, batchprobe):                       # the callers that start runs; telemetry.gpu itself stays real
         monkeypatch.setattr(mod, "open_gpu_monitor", no_gpu)
     monkeypatch.setenv("RAPL_PATH", str(tmp_path_factory.getbasetemp() / "no-rapl"))
+
+
+@pytest.fixture
+def sandbox_network_opt_in(monkeypatch):
+    """EVAL_CODE_SANDBOX_ALLOW_NETWORK=true for ONE test that runs the selftests' own fixed programs (never model output)
+    through the subprocess sandbox, so that test also runs where `unshare -rn` is blocked (AppArmor). Not autouse:
+    only tests that ask for it get it, and monkeypatch removes it when the test ends, so it never reaches --demo, a
+    real run or another test. Returns a helper for tests whose `cfg` fixture clears EVAL_* before load_config();
+    `.env` holds the setting for run_cli(**...), which clears EVAL_* too."""
+    monkeypatch.setenv("EVAL_CODE_SANDBOX_ALLOW_NETWORK", "true")
+
+    def apply(cfg):
+        cfg.eval_code_sandbox_allow_network = True
+        return cfg
+    apply.env = {"EVAL_CODE_SANDBOX_ALLOW_NETWORK": "true"}
+    return apply
