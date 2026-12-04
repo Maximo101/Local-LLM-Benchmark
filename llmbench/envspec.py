@@ -35,7 +35,7 @@ TRUE_WORDS = ("1", "true", "yes", "on")
 FALSE_WORDS = ("0", "false", "no", "off")
 
 # Read by the code but not user settings (set by the tool for its own subprocesses, or by the OS).
-INTERNAL = {"LLMB_MEM_MB", "PATH", "SYSTEMROOT", "DISPLAY", "WAYLAND_DISPLAY"}
+INTERNAL = {"LLMB_MEM_MB", "LLMB_SUBPROCESS", "LLMB_NPROC_EXTRA", "PATH", "SYSTEMROOT", "DISPLAY", "WAYLAND_DISPLAY"}
 # Old names that still work, -> the current name.
 LEGACY = {"STRATA_SWAP_URL": "SECONDARY_URL",                       # v2.3 name -> current
           # v2.3.5: the endpoint settings are named for their role, not for the products first tested

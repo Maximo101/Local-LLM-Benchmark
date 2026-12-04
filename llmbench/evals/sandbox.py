@@ -7,8 +7,11 @@ SECURITY MODEL - generated code is untrusted.
               tmpfs, an init process to reap children, and a label so leftovers can always be found and removed.
               This IS a security boundary (as far as Docker is).
   subprocess  A child Python with a stripped environment (your API keys are NOT passed on), a scratch directory,
-              rlimits and - on Linux, when `unshare -rn` works - no network. It still runs as YOUR user and can
-              read your files. This is NOT a security boundary against deliberately hostile code.
+              rlimits, a process limit and no network (`unshare -rn`; without it the run stops unless
+              EVAL_CODE_SANDBOX_ALLOW_NETWORK=true). The runner is a child subreaper, so every process the program
+              starts - also one that left with setsid() or double-forked - is killed when the program ends or times
+              out. It still runs as YOUR user and can read your files. This is NOT a security boundary against
+              deliberately hostile code.
 
 Defence in depth that applies to both modes:
   * the job (tests + expected outputs) is sent over stdin, never written to a file the program could read;
@@ -51,6 +54,7 @@ def _can_unshare():
 
 
 NOBODY = 65534
+NPROC_EXTRA = 64         # subprocess sandbox: processes/threads a program may add to its user's current count
 _DROP = None             # cached: Popen arguments that run the child as an unprivileged user (when we are root)
 
 
@@ -142,7 +146,9 @@ def _subprocess_cmd(cfg, td):
     os.makedirs(tmp, exist_ok=True)
     env = {"PATH": os.environ.get("PATH", ""), "HOME": td, "TMPDIR": tmp, "TEMP": tmp, "TMP": tmp,
            "LLMB_MEM_MB": str(cfg.eval_code_mem_mb), "PYTHONHASHSEED": "0", "PYTHONDONTWRITEBYTECODE": "1",
-           "LANG": "C.UTF-8"}
+           "LANG": "C.UTF-8",
+           # subprocess sandbox only (never set for Docker): subreaper + process-tree kill + process limit
+           "LLMB_SUBPROCESS": "1", "LLMB_NPROC_EXTRA": str(NPROC_EXTRA)}
     if os.name == "nt":
         env["SYSTEMROOT"] = os.environ.get("SYSTEMROOT", "")
     cmd = [sys.executable, "-I", "runner.py"]
@@ -238,6 +244,12 @@ def run_in_sandbox(cfg, program, mode, tests, per_test_timeout):
             except subprocess.TimeoutExpired:
                 if docker:
                     subprocess.run(["docker", "kill", name], capture_output=True)
+                else:                         # let the runner kill the program's whole tree (its SIGTERM handler)
+                    try:
+                        proc.terminate()
+                        proc.wait(timeout=3)
+                    except (OSError, subprocess.SubprocessError):
+                        pass
                 try:
                     os.killpg(proc.pid, signal.SIGKILL) if os.name == "posix" else proc.kill()
                 except (OSError, ProcessLookupError):
@@ -323,6 +335,11 @@ def resolve_sandbox(cfg, run_selftest=True):
         except (OSError, subprocess.SubprocessError):
             pass
     elif want == "subprocess":
+        if not _can_unshare() and not getattr(cfg, "eval_code_sandbox_allow_network", False):
+            sys.exit("[eval] EVAL_CODE_SANDBOX=subprocess, but generated code cannot be cut off from the network here\n"
+                     "        (`unshare -rn` is missing or not allowed, e.g. by AppArmor on Ubuntu / Kubuntu).\n"
+                     "        Use EVAL_CODE_SANDBOX=docker, or set EVAL_CODE_SANDBOX_ALLOW_NETWORK=true to accept that the\n"
+                     "        models' code runs with network access, or disable the code datasets.")
         if drop_privileges():
             print("  [eval] code sandbox: this run is root, so generated code runs as the unprivileged user 'nobody'")
         print("  [eval] code sandbox: subprocess (timeout + rlimits" + (", no network" if _can_unshare() else "")

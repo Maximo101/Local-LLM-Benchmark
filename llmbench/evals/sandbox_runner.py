@@ -14,7 +14,11 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 from decimal import Decimal, InvalidOperation
+
+# Subprocess sandbox only (the host sets it; never in Docker, whose container already bounds every process)
+SUBPROCESS = os.environ.get("LLMB_SUBPROCESS") == "1"
 
 # --- Hardening 1: become non-dumpable (PR_SET_DUMPABLE=0). On Linux this makes /proc/<this pid>/{mem,environ,fd/*}
 # unreadable to other processes of the same user - including the untrusted child. Without it the child could open
@@ -37,6 +41,91 @@ try:
             pass
 except ImportError:
     pass
+
+# --- Hardening 3 (subprocess sandbox): child subreaper + process limit (v2.4.6)
+def _in_child_userns():
+    """True inside a user namespace made by `unshare -r` (the init namespace maps the whole uid range 0 -> 0)."""
+    try:
+        with open("/proc/self/uid_map") as fh:
+            first = fh.read().split()
+        return first[:3] != ["0", "0", "4294967295"]
+    except (OSError, IndexError):
+        return False
+
+
+def _user_tasks():
+    """Processes + threads that RLIMIT_NPROC counts for this user. In the init user namespace the kernel counts every
+    task of the uid (in any namespace), so all of them are counted; inside a namespace made by `unshare -r` it counts
+    only the tasks of that namespace, so only those are."""
+    child_ns = _in_child_userns()
+    mine = os.readlink("/proc/self/ns/user") if child_ns else None
+    uid, n = os.getuid(), 0
+    for d in os.listdir("/proc"):
+        if not d.isdigit():
+            continue
+        try:
+            if os.stat("/proc/" + d).st_uid != uid:
+                continue
+            if child_ns and os.readlink("/proc/%s/ns/user" % d) != mine:
+                continue
+            n += len(os.listdir("/proc/%s/task" % d))
+        except OSError:
+            continue
+    return n
+
+
+if SUBPROCESS:
+    try:            # PR_SET_CHILD_SUBREAPER: a descendant that leaves with setsid() or double-forks is re-parented
+        import ctypes   # here, not to init, so _kill_tree() still finds it
+        ctypes.CDLL(None).prctl(36, 1, 0, 0, 0)
+    except Exception:
+        pass
+    try:            # RLIMIT_NPROC counts every task of the user, so allow the current count plus a margin
+        import resource
+        _cap = _user_tasks() + int(os.environ.get("LLMB_NPROC_EXTRA", "64"))
+        _soft, _hard = resource.getrlimit(resource.RLIMIT_NPROC)
+        if _hard != resource.RLIM_INFINITY:
+            _cap = min(_cap, _hard)
+        resource.setrlimit(resource.RLIMIT_NPROC, (_cap, _cap))
+    except Exception:
+        pass
+
+
+def _kill_tree():
+    """Subprocess sandbox: kill every process still below this runner. As a subreaper, orphans of the program
+    (setsid, double fork) are re-parented here, so rounds of 'kill my children' reach the whole tree."""
+    if not SUBPROCESS:
+        return
+    me = os.getpid()
+    for _ in range(200):
+        try:
+            while os.waitpid(-1, os.WNOHANG)[0] > 0:
+                pass
+        except ChildProcessError:
+            pass
+        kids = []
+        for d in os.listdir("/proc"):
+            if not d.isdigit():
+                continue
+            try:
+                with open("/proc/%s/stat" % d) as fh:
+                    rest = fh.read().rsplit(")", 1)[1].split()
+            except (OSError, IndexError):
+                continue
+            if int(rest[1]) == me and rest[0] != "Z":
+                kids.append(int(d))
+        if not kids:
+            return
+        for pid in kids:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+        time.sleep(0.02)
+
+
+if SUBPROCESS:      # the host's timeout sends SIGTERM first: take the whole tree down, then go
+    signal.signal(signal.SIGTERM, lambda *_: (_kill_tree(), os._exit(1)))
 
 # --- Job description from stdin
 _raw = sys.stdin.buffer.read()
@@ -78,6 +167,7 @@ def run(stdin_text):
             rc, to = -9, True
         else:
             _kill_group(p)            # reap anything the program left running in the background
+    _kill_tree()                      # subprocess sandbox: also what left the process group (setsid, double fork)
     out = open(op, "rb").read(4000000).decode("utf-8", "replace")
     err = open(ep, "rb").read(20000).decode("utf-8", "replace")
     return rc, out, err, to

@@ -434,6 +434,7 @@ class Config:
     eval_concurrency: int = 1               # EVAL_CONCURRENCY: simultaneous requests per dataset (1 = sequential)
     eval_http_backend: str = "auto"         # EVAL_HTTP_BACKEND: auto | aiohttp | threads
     eval_sandbox_workers: int = 0           # EVAL_SANDBOX_WORKERS: parallel code executions (0 = auto)
+    eval_code_sandbox_allow_network: bool = False   # EVAL_CODE_SANDBOX_ALLOW_NETWORK: subprocess sandbox without unshare -rn
     json_enabled: bool = True               # JSON: write benchmark_<stamp>.json and results.json
     # --- v2.1: streamed evaluations ---
     eval_log_interval: float = 300.0        # EVAL_LOG_INTERVAL: seconds between progress lines when output is a log/pipe (0 = off)
@@ -838,6 +839,7 @@ def load_config() -> Config:
         eval_concurrency=max(1, _env("EVAL_CONCURRENCY", 1, int)),
         eval_http_backend=http_backend,
         eval_sandbox_workers=max(0, _env("EVAL_SANDBOX_WORKERS", 0, int)),
+        eval_code_sandbox_allow_network=_env("EVAL_CODE_SANDBOX_ALLOW_NETWORK", False, bool),
         json_enabled=_env("JSON", True, bool),
         eval_log_interval=_env("EVAL_LOG_INTERVAL", 300.0, float),
         eval_stream=_env("EVAL_STREAM", True, bool),
