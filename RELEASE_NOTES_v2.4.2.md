@@ -1,6 +1,6 @@
 # 🧰 Local-LLM-Benchmark v2.4.2: No-Thinking retry caps, strong cache migration & server-run fixes
 
-Fixes and safeguards from the first full v2.4.1 server run (`20261201_100249`, 17 models on RossiServer).
+Fixes and safeguards from the first full v2.4.1 server run (`20261201_100249`, 17 models on the author's Unraid server).
 
 ## ✨ What changes
 
