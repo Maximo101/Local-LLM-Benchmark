@@ -20,6 +20,9 @@ def _isolate_from_real_env(monkeypatch, tmp_path_factory):
     if not empty.exists():
         empty.write_text("# empty settings file for the selftests (see conftest.py)\n", encoding="utf-8")
     monkeypatch.setattr(config, "ENV_FILE", empty)
+    # The selftests run their own fixed programs (never model output) through the subprocess sandbox; on a machine
+    # where `unshare -rn` is blocked (AppArmor) that sandbox now refuses to run without this opt-in.
+    monkeypatch.setenv("EVAL_CODE_SANDBOX_ALLOW_NETWORK", "true")
 
 
 @pytest.fixture(autouse=True)
