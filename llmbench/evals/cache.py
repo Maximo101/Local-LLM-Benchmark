@@ -7,8 +7,12 @@ A cached answer is reused only when EVERYTHING that could change it is identical
                       loaded n_ctx and slots, a hash of the chat template, the model id, and the hardware string
                       (latencies are reused too, so a different GPU must not share a cache)
   question key        dataset, question id, the exact request body (prompt, max_tokens, temperature, tools,
-                      EVAL_EXTRA_BODY), the thinking budget, loop abort / salvage / retry / budget-forcing switches,
-                      code-grading settings and GRADER_VERSION (bump it whenever grading logic changes)
+                      EVAL_EXTRA_BODY), the thinking budget, loop abort / salvage / retry / budget-forcing switches:
+                      everything that can change the model's REPLY, and nothing else
+  grading key         v2.4.5: what turns a reply into a verdict: the dataset's grader version plus the grading-only
+                      settings of that dataset (GRADING_SETTINGS: code timeout, LiveCodeBench tests, strict tool
+                      calls). A cached reply whose grading key differs is RE-GRADED locally from its stored program /
+                      text (never re-asked); when the full text is not stored it is asked again
 
 If the model file cannot be read from this machine (evals-only from another host, Strata) the fingerprint falls back
 to what the server reports; that is weaker (a file swapped under the same path and name would not be noticed), so a
@@ -27,7 +31,41 @@ import re
 import threading
 from pathlib import Path
 
-GRADER_VERSION = "2.1.0"        # NOT the tool version; bump only when answer extraction / grading / the question prompts change
+GRADER_VERSION = "2.1.0"        # NOT the tool version; bump only when global answer extraction / grading / prompts change
+DATASET_GRADER_VERSION: dict[str, str] = {
+    # 2.1.1: float tolerance 1e-6 -> 1e-5 in sandbox_runner (LeetCode 1e-5 spec; fixes 3763)
+    # 2.1.2: an INTEGER expected value is compared exactly (the relative tolerance had accepted 1000009 for 1000000)
+    "livecodebench": "2.1.2",
+}
+
+# v2.4.4: grading failures that are the machine's, not the model's. Such a record is an API error: never cached, and
+# (except a test-load failure, which asking again cannot fix) asked once more like an outage.
+INFRA_REASONS = ("sandbox error", "sandbox timeout", "grader error")
+TEST_LOAD_ERROR = "test load error"
+
+
+def infra_failure(reason):
+    """Is this verdict reason a failure of the grading machinery (sandbox, grader, test data) rather than the model?"""
+    r = str(reason or "")
+    return r.startswith(INFRA_REASONS) or r.startswith(TEST_LOAD_ERROR)
+
+
+def reask_worthy(reason):
+    """An infrastructure failure that asking again can fix (not a test-load failure)."""
+    return str(reason or "").startswith(INFRA_REASONS)
+
+
+def cacheable(rec):
+    """v2.4.4: only a real answer is cached: no API error, no attempt that ended in an error, no infrastructure
+    failure of the grading."""
+    if rec.get("api_error") or infra_failure(rec.get("reason")):
+        return False
+    return not any(a.get("end") == "error" for a in rec.get("attempts") or [])
+
+
+def grader_version(key=None):
+    """Per-dataset grader version so a single-dataset grading fix never invalidates other datasets' caches."""
+    return DATASET_GRADER_VERSION.get(key, GRADER_VERSION)
 
 _DROP_FLAGS = {"--port", "--host", "-t", "--threads", "-tb", "--threads-batch", "--api-key", "--api-key-file",
                "--log-file", "--metrics", "--slots", "--props", "--alias", "-a", "--timeout", "-to", "--verbose",
@@ -74,36 +112,72 @@ def normalise_argv(argv):
     return out
 
 
-def model_fingerprint(r, props, hardware):
-    """-> (hex digest, strong: bool). `r` is the result row (it may carry _gguf_path / _launch_argv from modelinfo)."""
+def _fingerprint_parts(r, props, hardware, ident):
     props = props or {}
-    ident = file_identity(r["_gguf_path"]) if r.get("_gguf_path") else None
-    parts = {"model": r["model"], "file": ident, "argv": normalise_argv(r.get("_launch_argv")),
-             "build": props.get("build_info"), "n_ctx": (props.get("default_generation_settings") or {}).get("n_ctx"),
-             "slots": props.get("total_slots"), "model_path": props.get("model_path"),
-             "template": hashlib.sha256((props.get("chat_template") or "").encode()).hexdigest()[:16],
-             "hardware": hardware or ""}
-    return _sha(parts)[:24], ident is not None
+    return {"model": r["model"], "file": ident, "argv": normalise_argv(r.get("_launch_argv")),
+            "build": props.get("build_info"), "n_ctx": (props.get("default_generation_settings") or {}).get("n_ctx"),
+            "slots": props.get("total_slots"), "model_path": props.get("model_path"),
+            "template": hashlib.sha256((props.get("chat_template") or "").encode()).hexdigest()[:16],
+            "hardware": hardware or ""}
+
+
+def model_fingerprint(r, props, hardware):
+    """-> (hex digest, strong: bool). `r` is the result row (it may carry _gguf_identity / _gguf_path / _launch_argv)."""
+    ident = r.get("_gguf_identity") or (file_identity(r["_gguf_path"]) if r.get("_gguf_path") else None)
+    return _sha(_fingerprint_parts(r, props, hardware, ident))[:24], ident is not None
+
+
+def weak_model_fingerprint(r, props, hardware):
+    """The fingerprint `model_fingerprint()` produces with file=None (for one-time weak -> strong cache migration)."""
+    return _sha(_fingerprint_parts(r, props, hardware, None))[:24]
+
+
+def _reply_settings(cfg):
+    """Settings that change what the model replies (or which of its attempts is the answer). v2.4.5: grading-only
+    settings are NOT here (they live in grading_key), so changing one re-grades instead of re-asking."""
+    return {"loop": cfg.eval_loop_abort, "salvage": cfg.eval_salvage,
+            "retry": cfg.eval_retry_on_length, "stream": cfg.eval_stream, "forcing": cfg.eval_budget_forcing,
+            "no_think_budget": getattr(cfg, "no_think_budget", 1024),
+            "no_think_max_tokens": getattr(cfg, "no_think_max_tokens", 8192)}
 
 
 def question_key(cfg, key, item, payload, think_budget):
+    """The REPLY key: dataset, question, the request body and every setting that changes the reply. v2.4.5: no
+    grading setting and no grader version (see grading_key)."""
     body = {k: v for k, v in payload.items() if k not in ("model", "stream", "stream_options")}
-    settings = {"budget": think_budget, "loop": cfg.eval_loop_abort, "salvage": cfg.eval_salvage,
-                "retry": cfg.eval_retry_on_length, "stream": cfg.eval_stream, "forcing": cfg.eval_budget_forcing,
-                "strict": cfg.eval_toolcall_strict, "lcb_tests": cfg.eval_lcb_max_tests,
-                "code_timeout": cfg.eval_code_timeout, "grader": GRADER_VERSION}
-    return _sha({"dataset": key, "id": item["id"], "body": body, "settings": settings})
+    settings = dict(_reply_settings(cfg), budget=think_budget)
+    return _sha({"dataset": key, "id": item["id"], "body": body, "settings": settings, "v": "q2"})
+
+
+def response_key(cfg, key, item, payload, think_budget):
+    """Kept for the cache-line format (rkey); since v2.4.5 question_key() itself holds no grading setting."""
+    body = {k: v for k, v in payload.items() if k not in ("model", "stream", "stream_options")}
+    settings = dict(_reply_settings(cfg), budget=think_budget)
+    return _sha({"dataset": key, "id": item["id"], "body": body, "settings": settings, "v": "rk2"})
 
 
 def budget_free_key(cfg, key, item, payload):
-    """v2.3.7: question_key() without the thinking budget and max_tokens. Records stored with it can be reused under
-    another budget when they could not have been affected by it (see ResultCache.lookup_any_budget)."""
+    """v2.3.7: question_key() without the thinking budget, max_tokens and the No-Thinking caps. Records stored with
+    it can be reused under another budget when they could not have been affected by it (lookup_any_budget)."""
     body = {k: v for k, v in payload.items() if k not in ("model", "stream", "stream_options", "max_tokens")}
-    settings = {"loop": cfg.eval_loop_abort, "salvage": cfg.eval_salvage,
-                "retry": cfg.eval_retry_on_length, "stream": cfg.eval_stream, "forcing": cfg.eval_budget_forcing,
-                "strict": cfg.eval_toolcall_strict, "lcb_tests": cfg.eval_lcb_max_tests,
-                "code_timeout": cfg.eval_code_timeout, "grader": GRADER_VERSION}
-    return _sha({"dataset": key, "id": item["id"], "body": body, "settings": settings, "v": "nb1"})
+    settings = {k: v for k, v in _reply_settings(cfg).items()
+                if k not in ("no_think_budget", "no_think_max_tokens")}
+    return _sha({"dataset": key, "id": item["id"], "body": body, "settings": settings, "v": "nb2"})
+
+
+# v2.4.5: settings that only change how a reply is GRADED, per dataset they apply to. A dataset not listed has none.
+GRADING_SETTINGS = {
+    "humaneval": ("eval_code_timeout",),
+    "mbpp": ("eval_code_timeout",),
+    "livecodebench": ("eval_code_timeout", "eval_lcb_max_tests"),
+    "toolcall": ("eval_toolcall_strict",),
+}
+
+
+def grading_key(cfg, key):
+    """What turns a reply of dataset `key` into a verdict: its grader version and its grading-only settings."""
+    return _sha({"dataset": key, "grader": grader_version(key),
+                 "settings": {s: getattr(cfg, s, None) for s in GRADING_SETTINGS.get(key, ())}})[:16]
 
 
 _NATURAL_END = ("stop", "tool_calls")
@@ -148,6 +222,23 @@ def build_change_lines(changes, n_models):
     return lines
 
 
+RESPONSE_CAP = 4000         # records store response[:4000] (runner._finish)
+
+
+def regrade_text(rec, kind):
+    """The text to re-grade a cached record from when its grading key changed, or None when it cannot be re-graded
+    faithfully (then the question is asked again). Code: the extracted program (stored in full, re-wrapped in one
+    fence so extract_code() returns it unchanged). Tool calls: the full graded reply (grade_text). Multiple choice and
+    math: the stored response, only when it was not cut at RESPONSE_CAP."""
+    if kind == "code":
+        code = rec.get("code")
+        return f"```python\n{code}\n```" if code else ""
+    if kind == "tool":
+        return rec.get("grade_text")
+    resp = rec.get("response")
+    return resp if resp is not None and len(resp) < RESPONSE_CAP else None
+
+
 class ResultCache:
     """Thread-safe append-only store. lookup() returns a copy of the cached record or None."""
 
@@ -155,6 +246,7 @@ class ResultCache:
         self.root = Path(root)
         self._mem: dict = {}            # fingerprint -> {qkey: record}
         self._alt: dict = {}            # fingerprint -> {budget-free key: [records]} (v2.3.7)
+        self._rkey: dict = {}           # fingerprint -> {response_key: record} (grader-independent)
         self._lock = threading.Lock()
 
     def _path(self, model, fp):
@@ -164,7 +256,7 @@ class ResultCache:
     def _load(self, model, fp):
         if fp in self._mem:
             return self._mem[fp]
-        recs, alt = {}, {}
+        recs, alt, rkeys = {}, {}, {}
         p = self._path(model, fp)
         if p.exists():
             with open(p, encoding="utf-8") as fh:
@@ -174,16 +266,19 @@ class ResultCache:
                         recs[obj["qkey"]] = obj["rec"]
                         if obj.get("akey"):
                             alt.setdefault(obj["akey"], []).append(obj["rec"])
+                        if obj.get("rkey"):
+                            rkeys[obj["rkey"]] = obj["rec"]
                     except (ValueError, KeyError, TypeError):
                         continue                # a half-written last line after a crash
         self._mem[fp] = recs
         self._alt[fp] = alt
+        self._rkey[fp] = rkeys
         return recs
 
     def lookup(self, model, fp, qkey):
         with self._lock:
             rec = self._load(model, fp).get(qkey)
-        return dict(rec) if rec is not None else None
+        return dict(rec) if rec is not None and cacheable(rec) else None
 
     def lookup_any_budget(self, model, fp, akey, budget, max_tokens):
         """v2.3.7: a cached answer asked with another thinking budget, if fits_budget() says this budget could not have
@@ -192,19 +287,22 @@ class ResultCache:
             self._load(model, fp)
             recs = self._alt.get(fp, {}).get(akey) or []
         for rec in reversed(recs):
-            if fits_budget(rec, budget, max_tokens):
+            if fits_budget(rec, budget, max_tokens) and cacheable(rec):
                 return dict(rec)
         return None
 
-    def store(self, model, fp, qkey, rec, akey=None):
-        if rec.get("api_error"):
-            return                              # a server failure is not an answer: ask again next time
+    def store(self, model, fp, qkey, rec, akey=None, rkey=None):
+        if not cacheable(rec):
+            return                              # a server or grading failure is not an answer: ask again next time
         with self._lock:
             self._load(model, fp)[qkey] = rec
             line = {"qkey": qkey, "rec": rec}
             if akey:
                 line["akey"] = akey
                 self._alt.setdefault(fp, {}).setdefault(akey, []).append(rec)
+            if rkey:
+                line["rkey"] = rkey
+                self._rkey.setdefault(fp, {})[rkey] = rec
             self.root.mkdir(parents=True, exist_ok=True)
             with open(self._path(model, fp), "a", encoding="utf-8") as fh:
                 fh.write(json.dumps(line, ensure_ascii=False, default=str) + "\n")
@@ -212,6 +310,25 @@ class ResultCache:
     def count(self, model, fp):
         with self._lock:
             return len(self._load(model, fp))
+
+    def migrate(self, model, old_fp, new_fp):
+        """One-time weak -> strong migration: copy records from `old_fp` into `new_fp` when `new_fp` has no cache file
+        yet and `old_fp` does. Leaves `old_fp` untouched (copy, never move). Returns the number of records copied."""
+        if not old_fp or not new_fp or old_fp == new_fp:
+            return 0
+        with self._lock:
+            dst, src = self._path(model, new_fp), self._path(model, old_fp)
+            if dst.exists() or not src.exists():
+                return 0
+            lines = [ln for ln in src.read_text(encoding="utf-8").splitlines() if ln.strip()]
+            if not lines:
+                return 0
+            self.root.mkdir(parents=True, exist_ok=True)
+            dst.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            self._mem.pop(new_fp, None)
+            self._alt.pop(new_fp, None)
+            self._rkey.pop(new_fp, None)
+            return len(lines)
 
 
 def same_answer(kind, fresh, cached):

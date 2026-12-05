@@ -30,7 +30,7 @@ import random
 import re
 import time
 
-from ..client import post_chat
+from ..client import is_template_error, post_chat
 from ..pause import CONTROL
 from ..common import BenchError, add_time, avg, now
 from ..config import LONGCTX_SLOTS, PREFILL_SLOTS
@@ -105,29 +105,65 @@ def score_reply(text, asked, decoy):
 THINKING_RETRY_TOKENS = 4096   # a model that ignores enable_thinking=false spends a 400-token reply on thinking
 
 
-def _ask(cfg, session, model, prompt, timeout, max_tokens=None):
+def _ask(cfg, session, model, prompt, timeout, max_tokens=None, no_think_mode="enable_thinking"):
     """-> (reply text, prompt tokens, timings dict). A reply with no visible answer because the model used the whole
     reply budget for thinking is asked again (same prompt, so the document comes from the prompt cache) with room to
     finish: v2.0 scored every LFM2.5 reply as 0% because its chat template ignores enable_thinking=false and all 400
-    tokens went to reasoning_content, leaving an empty answer."""
-    text, used, timings, finish, reasoning = _ask_once(cfg, session, model, prompt, timeout, max_tokens)
-    if not strip_think(text).strip() and (reasoning or finish == "length") and (max_tokens or 0) < THINKING_RETRY_TOKENS:
-        text, used2, timings2, finish, reasoning = _ask_once(cfg, session, model, prompt, timeout, THINKING_RETRY_TOKENS)
+    tokens went to reasoning_content, leaving an empty answer.
+
+    If a Jinja chat template rejects enable_thinking=false with an exception (e.g. Qwen4 when reasoning_effort != 'off'),
+    retries with reasoning_effort='off', and if that also raises a template error, falls back to asking without
+    disabling thinking (using THINKING_RETRY_TOKENS)."""
+    def _call(mt, mode):
+        if mode == "enable_thinking":
+            return _ask_once(cfg, session, model, prompt, timeout, mt)
+        return _ask_once(cfg, session, model, prompt, timeout, mt, no_think_mode=mode)
+
+    mode, mt = no_think_mode, max_tokens
+    try:
+        text, used, timings, finish, reasoning = _call(mt, mode)
+    except BenchError as e:
+        if not (cfg.longctx_no_think and is_template_error(e)):
+            raise
+        if mode == "enable_thinking":
+            try:
+                mode = "reasoning_effort"
+                text, used, timings, finish, reasoning = _call(mt, mode)
+            except BenchError as e2:
+                if not is_template_error(e2):
+                    raise
+                mode, mt = "none", max(mt or 0, THINKING_RETRY_TOKENS)
+                text, used, timings, finish, reasoning = _call(mt, mode)
+        elif mode == "reasoning_effort":
+            mode, mt = "none", max(mt or 0, THINKING_RETRY_TOKENS)
+            text, used, timings, finish, reasoning = _call(mt, mode)
+        else:
+            raise
+    if mode != no_think_mode:
+        timings = {**timings, "no_think_mode": mode}
+    if not strip_think(text).strip() and (reasoning or finish == "length") and (mt or 0) < THINKING_RETRY_TOKENS:
+        text, used2, timings2, finish, reasoning = _call(THINKING_RETRY_TOKENS, mode)
         timings = {**timings2, "first_prompt_per_second": timings.get("prompt_per_second"),
                    "first_cache_n": timings.get("cache_n"), "thinking_retry": True}
+        if mode != no_think_mode:
+            timings["no_think_mode"] = mode
         used = used or used2
     return text, used, timings
 
 
-def _ask_once(cfg, session, model, prompt, timeout, max_tokens=None):
+def _ask_once(cfg, session, model, prompt, timeout, max_tokens=None, no_think_mode="enable_thinking"):
+    no_think = cfg.longctx_no_think and no_think_mode != "none"
     p = {"model": model, "messages": [{"role": "user", "content": prompt}], "stream": False,
-         "temperature": 0.0, "max_tokens": max_tokens or (400 if cfg.longctx_no_think else THINKING_RETRY_TOKENS),
+         "temperature": 0.0, "max_tokens": max_tokens or (400 if no_think else THINKING_RETRY_TOKENS),
          "cache_prompt": True}
     if cfg.eval_extra_body:
         p.update(cfg.eval_extra_body)
     p["stream"] = False                         # EVAL_EXTRA_BODY must not switch the reader's mode (v2.0.0 bug B6)
-    if cfg.longctx_no_think:
-        p["chat_template_kwargs"] = {**(p.get("chat_template_kwargs") or {}), "enable_thinking": False}
+    if no_think:
+        kw = {**(p.get("chat_template_kwargs") or {}), "enable_thinking": False}
+        if no_think_mode == "reasoning_effort":
+            kw["reasoning_effort"] = "off"
+        p["chat_template_kwargs"] = kw
     data = post_chat(cfg, session, p, timeout)
     ch = (data.get("choices") or [{}])[0]
     msg = ch.get("message") or {}
@@ -168,6 +204,15 @@ def run_longctx(cfg, session, r, ctx, sink=None):
         notes.append(msg)
     tpw = haystack_tpw(r.get("tok_per_word"))
     t_all = now()
+    think_room = False          # once a model ignores enable_thinking=false, skip the wasted 400-token first attempt
+    no_think_mode = "enable_thinking"   # falls back to "reasoning_effort" or "none" if Jinja raises on enable_thinking=false
+
+    def _ask_model(prompt, timeout):
+        mt = THINKING_RETRY_TOKENS if think_room else None
+        if no_think_mode == "enable_thinking":
+            return _ask(cfg, session, model, prompt, timeout, mt)
+        return _ask(cfg, session, model, prompt, timeout, mt, no_think_mode=no_think_mode)
+
     for n in cfg.longctx_lengths:
         label = LONGCTX_SLOTS[n]
         if ctx and n > ctx:
@@ -184,14 +229,14 @@ def run_longctx(cfg, session, r, ctx, sink=None):
         pass_pct = getattr(cfg, "agent_ctx_pass_pct", 75.0)
         timeout = max(cfg.eval_timeout, n / 100 + 120)
         scores, toks, cached, t0 = [], [], [], now()
-        first, retried = None, False
+        first = None
         for attempt in range(2):            # one rebuild if the server still says the prompt is too long
             # v2.4: the needles of the borderline questions are always in the document, so it is the same document
             # whether or not they are asked.
             doc, needles, decoys = build_haystack(target, tpw, (trials + extra) * keys, f"{cfg.eval_seed}:{n}")
             names = list(needles)
             try:
-                first = _ask(cfg, session, model, doc + question(names[:keys]), timeout)
+                first = _ask_model(doc + question(names[:keys]), timeout)
                 CONTROL.checkpoint()
                 break
             except BenchError as e:
@@ -204,6 +249,8 @@ def run_longctx(cfg, session, r, ctx, sink=None):
                 break
         if first is None:
             continue
+        if first[2].get("no_think_mode"):
+            no_think_mode = first[2]["no_think_mode"]
         probed = False
         trial = 0
         while trial < trials + (extra if probed else 0):
@@ -211,12 +258,14 @@ def run_longctx(cfg, session, r, ctx, sink=None):
             asked = {k: needles[k] for k in ask_names}
             others = {**decoys, **{k: v for k, v in needles.items() if k not in asked}}
             try:
-                text, used, timings = first if trial == 0 else _ask(cfg, session, model, doc + question(ask_names),
-                                                                    timeout)
+                text, used, timings = (first if trial == 0 else
+                                       _ask_model(doc + question(ask_names), timeout))
             except BenchError as e:
                 notes.append(f"{label}: {e}")
                 break
             CONTROL.checkpoint()      # too hot: the long-context test of this model restarts (pause.py)
+            if timings.get("no_think_mode"):
+                no_think_mode = timings["no_think_mode"]
             if used:
                 toks.append(used)
             if trial == 0:
@@ -236,22 +285,19 @@ def run_longctx(cfg, session, r, ctx, sink=None):
             if timings.get("cache_n") is not None:
                 cached.append(timings["cache_n"])
             if timings.get("thinking_retry"):
-                retried = True
+                think_room = True
             s = score_reply(text, asked, others)
             scores.append(s)
             if sink:
                 sink({"model": model, "dataset": "longctx", "id": f"longctx-{label}-{trial}", "correct": s == 1.0,
                       "score": s, "prompt_tokens": used, "cache_n": timings.get("cache_n"), "asked": asked,
-                      "thinking_retry": bool(timings.get("thinking_retry")), "response": text[:1000]})
+                      "thinking_retry": bool(timings.get("thinking_retry") or think_room), "response": text[:1000]})
             trial += 1
             if trial == trials and extra and not probed and borderline(round(sum(scores) * keys), len(scores) * keys,
                                                                        pass_pct):
                 probed = True
                 notes.append(f"{label}: {round(sum(scores) * keys)}/{len(scores) * keys} is within one code of "
                              f"{pass_pct:g}%, asked {extra * keys} more")
-        if retried:
-            notes.append(f"{label}: thinking used the whole 400-token reply, asked again with "
-                         f"{THINKING_RETRY_TOKENS:,} tokens (the model ignores enable_thinking=false)")
         if scores:
             r[f"longctx_{label}_pct"] = 100 * avg(scores)
             r[f"longctx_{label}_n"] = len(scores) * keys
@@ -259,6 +305,14 @@ def run_longctx(cfg, session, r, ctx, sink=None):
             reuse = f", prefix reused {max(cached) / 1024:.0f}k" if cached and max(cached) > 1024 else ""
             print(f"    Long-ctx   {label:<4} {100 * avg(scores):5.1f}%  ({len(scores)} x {keys} keys, {k}, "
                   f"{now() - t0:.0f}s, KV {r.get('kv_type') or '?'}{reuse})")
+    if no_think_mode == "reasoning_effort":
+        notes.append("chat template rejected enable_thinking=false, retried with reasoning_effort=off")
+    elif no_think_mode == "none":
+        notes.append(f"chat template rejected enable_thinking=false and reasoning_effort=off, asked with thinking "
+                     f"enabled ({THINKING_RETRY_TOKENS:,} tokens)")
+    if think_room:
+        notes.append(f"thinking used the whole 400-token reply, asked again with {THINKING_RETRY_TOKENS:,} tokens "
+                     "(the model ignores enable_thinking=false)")
     add_time(r, "longctx", now() - t_all)
     r["longctx_note"] = "; ".join(notes) or None
     if notes:

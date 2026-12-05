@@ -7,8 +7,11 @@ SECURITY MODEL - generated code is untrusted.
               tmpfs, an init process to reap children, and a label so leftovers can always be found and removed.
               This IS a security boundary (as far as Docker is).
   subprocess  A child Python with a stripped environment (your API keys are NOT passed on), a scratch directory,
-              rlimits and - on Linux, when `unshare -rn` works - no network. It still runs as YOUR user and can
-              read your files. This is NOT a security boundary against deliberately hostile code.
+              rlimits, a process limit and no network (`unshare -rn`; without it the run stops unless
+              EVAL_CODE_SANDBOX_ALLOW_NETWORK=true). The runner is a child subreaper, so every process the program
+              starts - also one that left with setsid() or double-forked - is killed when the program ends or times
+              out. It still runs as YOUR user and can read your files. This is NOT a security boundary against
+              deliberately hostile code.
 
 Defence in depth that applies to both modes:
   * the job (tests + expected outputs) is sent over stdin, never written to a file the program could read;
@@ -27,6 +30,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import tempfile
 import uuid
 from pathlib import Path
@@ -51,6 +55,7 @@ def _can_unshare():
 
 
 NOBODY = 65534
+NPROC_EXTRA = 64         # subprocess sandbox: processes/threads a program may add to its user's current count
 _DROP = None             # cached: Popen arguments that run the child as an unprivileged user (when we are root)
 
 
@@ -124,7 +129,9 @@ def _docker_ready(cfg):
 
 def _docker_cmd(cfg, name, td):
     mem = max(256, cfg.eval_code_mem_mb)
-    return ["docker", "run", "--rm", "-i", "--name", name, "--label", f"{LABEL}=1",
+    # v2.4.4: no --rm, so a container the kernel OOM-killed can still be inspected (State.OOMKilled); run_in_sandbox
+    # always removes it, and cleanup_orphans() catches any left behind by a crash
+    return ["docker", "run", "-i", "--name", name, "--label", f"{LABEL}=1",
             "--network", "none",
             "--memory", f"{mem}m", "--memory-swap", f"{mem}m", "--cpus", "1", "--pids-limit", "256",
             "--ulimit", "nofile=256:256", "--ulimit", "core=0",
@@ -140,7 +147,9 @@ def _subprocess_cmd(cfg, td):
     os.makedirs(tmp, exist_ok=True)
     env = {"PATH": os.environ.get("PATH", ""), "HOME": td, "TMPDIR": tmp, "TEMP": tmp, "TMP": tmp,
            "LLMB_MEM_MB": str(cfg.eval_code_mem_mb), "PYTHONHASHSEED": "0", "PYTHONDONTWRITEBYTECODE": "1",
-           "LANG": "C.UTF-8"}
+           "LANG": "C.UTF-8",
+           # subprocess sandbox only (never set for Docker): subreaper + process-tree kill + process limit
+           "LLMB_SUBPROCESS": "1", "LLMB_NPROC_EXTRA": str(NPROC_EXTRA)}
     if os.name == "nt":
         env["SYSTEMROOT"] = os.environ.get("SYSTEMROOT", "")
     cmd = [sys.executable, "-I", "runner.py"]
@@ -149,7 +158,66 @@ def _subprocess_cmd(cfg, td):
     return cmd, env
 
 
+# v2.4.4: who is to blame when the runner reports no result. Infrastructure is recognised POSITIVELY (these and only
+# these are "sandbox error: ...", an API error: not cached, asked again); everything else is the program's own
+# failure (a wrong answer, cached). Docker exits 125 when it cannot create/start the container (image, disk, OCI
+# runtime), 126/127 when the command cannot run; an unreachable daemon exits 1 with one of the messages below.
+DOCKER_CLI_FAIL = (125, 126, 127)
+INFRA_PATTERNS = ("cannot connect to the docker daemon", "failed to connect to the docker api",
+                  "is the docker daemon running", "error during connect", "no space left on device",
+                  "unable to find image", "pull access denied", "manifest unknown", "no such image",
+                  "error response from daemon", "oci runtime", "error during container init",
+                  "permission denied while trying to connect")
+MEMORY_EXCEEDED = "memory limit exceeded"
+
+
+def _docker_oom(name):
+    """True when the kernel OOM-killed the container (Docker's State.OOMKilled), else False (also when unknown)."""
+    try:
+        out = subprocess.run(["docker", "inspect", "-f", "{{.State.OOMKilled}}", name], capture_output=True, text=True,
+                             timeout=30).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return out == "true"
+
+
+def _docker_rm(name):
+    try:
+        subprocess.run(["docker", "rm", "-f", name], capture_output=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def classify_no_result(rc, stderr, docker, oom):
+    """(ok=False, reason) when the runner printed no result line. 'sandbox error: ...' only for the machine's failures
+    (Docker could not start or reach the daemon, no space, image problems); a container the kernel OOM-killed is
+    'memory limit exceeded'; a runner killed or ended by the program is the program's failure too."""
+    tail = (stderr.strip().splitlines() or ["no output"])[-1][:200]
+    low = stderr.lower()
+    if oom:
+        return False, MEMORY_EXCEEDED
+    if any(p in low for p in INFRA_PATTERNS) or (docker and rc in DOCKER_CLI_FAIL):
+        return False, f"sandbox error: {tail}"
+    if rc is not None and (rc < 0 or rc == 137):
+        return False, f"program killed the sandbox runner (exit {rc})"
+    return False, f"no result from the sandbox runner (exit {rc}): {tail}"
+
+
+# Without `unshare -r` (EVAL_CODE_SANDBOX_ALLOW_NETWORK=true) RLIMIT_NPROC is counted per USER, so programs graded in
+# parallel would share one process limit and one program could push a neighbour over it. There, subprocess programs
+# run one at a time, which keeps the limit per program. With `unshare -rn` each runner has its own user namespace
+# and its own count, so programs still run in parallel.
+_SHARED_NPROC_LOCK = threading.Lock()
+
+
 def run_in_sandbox(cfg, program, mode, tests, per_test_timeout):
+    if cfg.eval_sandbox_resolved != "docker" and not _can_unshare():
+        with _SHARED_NPROC_LOCK:
+            return _run_in_sandbox(cfg, program, mode, tests, per_test_timeout)
+    return _run_in_sandbox(cfg, program, mode, tests, per_test_timeout)
+
+
+def _run_in_sandbox(cfg, program, mode, tests, per_test_timeout):
     """Run `program`. mode: 'script' (pass = exit 0 AND the end-of-program sentinel printed), 'stdin' or 'call'
     (graded per test). Thread-safe: every call uses its own temp dir, container name and nonce.
     Returns (ok, reason)."""
@@ -184,25 +252,36 @@ def run_in_sandbox(cfg, program, mode, tests, per_test_timeout):
                     pass
         proc = subprocess.Popen(cmd, cwd=td, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, start_new_session=(os.name == "posix"), **drop)
+        oom = False
         try:
-            out, err = proc.communicate(input=payload, timeout=total)
-        except subprocess.TimeoutExpired:
-            if docker:
-                subprocess.run(["docker", "kill", name], capture_output=True)
-                subprocess.run(["docker", "rm", "-f", name], capture_output=True)
             try:
-                os.killpg(proc.pid, signal.SIGKILL) if os.name == "posix" else proc.kill()
-            except (OSError, ProcessLookupError):
-                pass
-            proc.communicate()
-            return False, "sandbox timeout"
-    prefix = "@@RESULT@@" + nonce + ":"
-    for line in reversed(out.decode("utf-8", "replace").splitlines()):
-        if line.startswith(prefix):
-            res = json.loads(line[len(prefix):])
-            return bool(res.get("ok")), res.get("reason", "")
-    tail = (err.decode("utf-8", "replace").strip().splitlines() or ["no output"])[-1][:200]
-    return False, f"sandbox error: {tail}"
+                out, err = proc.communicate(input=payload, timeout=total)
+            except subprocess.TimeoutExpired:
+                if docker:
+                    subprocess.run(["docker", "kill", name], capture_output=True)
+                else:                         # let the runner kill the program's whole tree (its SIGTERM handler)
+                    try:
+                        proc.terminate()
+                        proc.wait(timeout=3)
+                    except (OSError, subprocess.SubprocessError):
+                        pass
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL) if os.name == "posix" else proc.kill()
+                except (OSError, ProcessLookupError):
+                    pass
+                proc.communicate()
+                return False, "sandbox timeout"
+            prefix = "@@RESULT@@" + nonce + ":"
+            for line in reversed(out.decode("utf-8", "replace").splitlines()):
+                if line.startswith(prefix):
+                    res = json.loads(line[len(prefix):])
+                    return bool(res.get("ok")), res.get("reason", "")
+            if docker and proc.returncode == 137:
+                oom = _docker_oom(name)
+        finally:
+            if docker:
+                _docker_rm(name)
+    return classify_no_result(proc.returncode, err.decode("utf-8", "replace"), docker, oom)
 
 
 # --------------------------------------------------------------------------- #
@@ -271,6 +350,11 @@ def resolve_sandbox(cfg, run_selftest=True):
         except (OSError, subprocess.SubprocessError):
             pass
     elif want == "subprocess":
+        if not _can_unshare() and not getattr(cfg, "eval_code_sandbox_allow_network", False):
+            sys.exit("[eval] EVAL_CODE_SANDBOX=subprocess, but generated code cannot be cut off from the network here\n"
+                     "        (`unshare -rn` is missing or not allowed, e.g. by AppArmor on Ubuntu / Kubuntu).\n"
+                     "        Use EVAL_CODE_SANDBOX=docker, or set EVAL_CODE_SANDBOX_ALLOW_NETWORK=true to accept that the\n"
+                     "        models' code runs with network access, or disable the code datasets.")
         if drop_privileges():
             print("  [eval] code sandbox: this run is root, so generated code runs as the unprivileged user 'nobody'")
         print("  [eval] code sandbox: subprocess (timeout + rlimits" + (", no network" if _can_unshare() else "")
