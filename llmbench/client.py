@@ -76,11 +76,20 @@ def post_chat(cfg, session, payload, timeout, on_attempt=None):
     raise BenchError(last)
 
 
+def is_template_error(msg):
+    """True when the server rejected the request while rendering its Jinja chat template (e.g. llama-server
+    HTTP 500 with `raise_exception` because `enable_thinking=false` conflicts with `reasoning_effort`)."""
+    m = str(msg or "").lower()
+    return ("raise_exception" in m or "chat template" in m
+            or ("while executing " in m and " in source:" in m))
+
+
 def is_outage(msg):
     """Did this request fail because the SERVER was not there (refused, reset, dropped, 5xx), rather than because
-    of the model (a timeout, a bad request)? Those are worth asking again once the server is back (v2.3.1)."""
+    of the model (a timeout, a bad request, a chat-template exception)? Those are worth asking again once the server
+    is back (v2.3.1)."""
     m = str(msg or "").lower()
-    if "timeout" in m:
+    if "timeout" in m or is_template_error(m):
         return False
     return "connection error" in m or bool(re.search(r"http 5\d\d", m))
 
