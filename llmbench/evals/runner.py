@@ -44,7 +44,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
 from .. import status
-from ..client import get_ctx, get_props, is_outage, post_chat, props_ctx, upstream_url, wait_ready
+from ..client import get_ctx, get_props, is_outage, is_template_error, post_chat, props_ctx, upstream_url, wait_ready
 from ..common import BenchError, BenchTimeout, add_time, avg, fmt_hms, stamp_line, now
 from ..modelinfo import infer_kv_unified
 from ..pause import CONTROL, PauseRestart
@@ -94,12 +94,17 @@ NO_THINK_BUDGET = 1024      # default thinking-token cap on a "no-think" retry (
 NO_THINK_MAX_TOKENS = 8192  # default max_tokens cap on a "no-think" retry (NO_THINK_MAX_TOKENS)
 
 
-def no_thinking(payload, max_tokens=0):
+def no_thinking(payload, max_tokens=0, reasoning_effort_off=False):
     """A COPY of `payload` with thinking switched off (Qwen3-style chat template kwarg), merged with any
     chat_template_kwargs already in the payload. The original is never modified, so the switch cannot leak
-    into the next question's first attempt. When `max_tokens > 0`, caps payload['max_tokens'] to it."""
+    into the next question's first attempt. When `reasoning_effort_off` is True, also sets
+    `reasoning_effort="off"` for Jinja templates (e.g. Qwen4) that reject `enable_thinking=false` while
+    `reasoning_effort` is not 'off'. When `max_tokens > 0`, caps payload['max_tokens'] to it."""
     p = dict(payload)
-    p["chat_template_kwargs"] = {**(payload.get("chat_template_kwargs") or {}), "enable_thinking": False}
+    kw = {**(payload.get("chat_template_kwargs") or {}), "enable_thinking": False}
+    if reasoning_effort_off:
+        kw["reasoning_effort"] = "off"
+    p["chat_template_kwargs"] = kw
     if max_tokens and max_tokens > 0:
         cur = p.get("max_tokens")
         p["max_tokens"] = min(cur, max_tokens) if cur else max_tokens
@@ -413,6 +418,20 @@ class DatasetRun:
     def _salvageable(self, kind, item, r):
         return self.cfg.eval_salvage and has_complete_answer(kind, item, r.text)
 
+    async def _attempt_no_thinking(self, payload, attempts):
+        """No Thinking retry; if the model's Jinja chat template rejects enable_thinking=false (e.g. Qwen4 when
+        reasoning_effort != 'off'), retries with reasoning_effort='off' and remembers it for this model."""
+        nt_max = getattr(self.cfg, "no_think_max_tokens", NO_THINK_MAX_TOKENS)
+        if getattr(self.me, "no_think_effort_off", False):
+            return await self._attempt(no_thinking(payload, nt_max, reasoning_effort_off=True), "no-think", attempts)
+        try:
+            return await self._attempt(no_thinking(payload, nt_max), "no-think", attempts)
+        except BenchError as e:
+            if not is_template_error(e):
+                raise
+            self.me.no_think_effort_off = True
+            return await self._attempt(no_thinking(payload, nt_max, reasoning_effort_off=True), "no-think", attempts)
+
     async def _run_attempts(self, item, payload, attempts):
         """Attempt 1 (thinking as configured), then at most one more: partial-answer salvage, budget forcing, OR the
         No Thinking retry. -> dict(reply, err, fallback, why, salvaged, forced, mode, cap); `reply` is the one to grade."""
@@ -436,8 +455,7 @@ class DatasetRun:
         if self.can_retry and (reply.abort or reply.finish == "length"):
             out.update(fallback=True, why=reply.abort or "length")          # the only retry: No Thinking
             try:
-                nt_max = getattr(self.cfg, "no_think_max_tokens", NO_THINK_MAX_TOKENS)
-                second = await self._attempt(no_thinking(payload, nt_max), "no-think", attempts)
+                second = await self._attempt_no_thinking(payload, attempts)
             except BenchError as e:
                 # v2.4.4: the retry failed (an outage, an HTTP error): an API error, never a graded answer, even when
                 # attempt 1 was only cut off. Grading attempt 1's cut-off reply froze a server failure into the cache
