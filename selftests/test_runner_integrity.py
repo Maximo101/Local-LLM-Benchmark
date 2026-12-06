@@ -8,7 +8,7 @@ from pathlib import Path
 
 from llmbench.evals.runner import EvalPhase
 
-from test_v23_agent import _row, cfg  # noqa: F401  (fixture + row builder)
+from test_agent_scoring import _row, cfg  # noqa: F401  (fixture + row builder)
 
 PKG = Path(__file__).resolve().parent.parent / "llmbench"
 

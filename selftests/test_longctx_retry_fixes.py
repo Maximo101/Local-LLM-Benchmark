@@ -21,7 +21,7 @@ from llmbench.evals.cache import ResultCache, budget_free_key, file_identity, mo
 from llmbench.evals.streaming import StreamResult
 from llmbench.reporting.json_out import build_report
 from llmbench.scoring import agent_notes, blank, finalize
-from test_v23_ui import _req, ui  # noqa: F401  (fixture)
+from test_ui import _req, ui  # noqa: F401  (fixture)
 
 
 # --------------------------------------------------------------------------- 1. agent_notes

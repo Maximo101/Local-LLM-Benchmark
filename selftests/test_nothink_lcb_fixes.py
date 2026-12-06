@@ -221,7 +221,7 @@ def test_lcb_exclude_applies_after_sampling_and_preserves_remaining_sample(monke
 
 def test_per_dataset_grader_version():
     # v2.4.5: the one-off 2.1.0 -> 2.1.1 LiveCodeBench transition (lcb_210_to_211_action) was removed; a grader change
-    # is now a grading-key change, re-graded locally (selftests/test_v245_grading_key.py)
+    # is now a grading-key change, re-graded locally (selftests/test_grading_key.py)
     assert GRADER_VERSION == "2.1.0"
     assert grader_version("mmlu_pro") == "2.1.0"
     assert grader_version("humaneval") == "2.1.0"

@@ -17,7 +17,7 @@ from llmbench.evals import runner
 from llmbench.pause import CONTROL, PauseGaveUp, PauseRestart, ThermalGuard
 from llmbench.ui import server as ui_server
 from test_pipeline import ev, run_cli
-from test_v23_ui import _req, ui  # noqa: F401  (fixture)
+from test_ui import _req, ui  # noqa: F401  (fixture)
 
 M1, M2 = "Mock-9B-Q4_K_M.gguf", "Mock-30B-A3B-IQ3_XXS.gguf"
 

@@ -288,7 +288,7 @@ def test_forget_run_does_not_take_diff_reports(cfg):
 
 # --------------------------------------------------------------------------------------------- end to end (mock server)
 from test_pipeline import run_cli  # noqa: E402
-from test_v21 import M1, M2, server  # noqa: E402,F401  (fixture)
+from test_concurrency_funnel import M1, M2, server  # noqa: E402,F401  (fixture)
 
 
 def test_two_real_runs_against_the_mock_server(monkeypatch, tmp_path, server):

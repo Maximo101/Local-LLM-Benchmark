@@ -6,7 +6,7 @@ from llmbench.evals import funnel
 from llmbench.reporting.json_out import _model_entry
 from llmbench.scoring import finalize
 
-from test_v23_agent import _row, cfg  # noqa: F401  (the fixture and the row builder of the v2.3 tests)
+from test_agent_scoring import _row, cfg  # noqa: F401  (fixture + row builder)
 
 KEYS = ["mmlu_pro", "humaneval", "toolcall"]
 LC = {"64k": 100.0, "128k": 100.0}

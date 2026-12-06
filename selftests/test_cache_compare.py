@@ -8,7 +8,7 @@ import mock_server
 from llmbench.config import load_config
 from llmbench.evals.cache import SanityCheck, same_answer
 from test_pipeline import ev, run_cli
-from test_v21 import M1, M2, server  # noqa: F401  (fixture)
+from test_concurrency_funnel import M1, M2, server  # noqa: F401  (fixture)
 
 
 def _questions():

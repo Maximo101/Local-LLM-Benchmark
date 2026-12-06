@@ -15,7 +15,7 @@ from llmbench.evals.datasets import sample_indices
 from llmbench.evals.runner import _stage_ids
 from llmbench.evals.toolcall_cases import CASES, TOOLS, build_items
 
-from test_v23_agent import _row, cfg  # noqa: F401  (fixture + row builder)
+from test_agent_scoring import _row, cfg  # noqa: F401  (fixture + row builder)
 
 ROOT = Path(__file__).resolve().parent.parent
 TEMPLATE = ROOT / "llmbench" / "reporting" / "dashboard.html"
