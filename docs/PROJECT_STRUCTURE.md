@@ -269,7 +269,7 @@ stamps, so it leaves them.
 | Ranking / Agent score | `scoring.py` + `agent.py`. Show old vs new with `--rescore` / `--diff-runs --diff-rescore`; a weaker model must never rank higher by accident. |
 | New result column | prefer a non-CSV row key (adding to `scoring.FIELDS` changes the CSV header); add it to a `json_out._GROUPS` group; show it via `dashboard.html` columns + `COLINFO`. |
 | Dashboard look/columns | `reporting/dashboard.html`, `dashboard.py`, `colours.py`. |
-| Run-diff report | `rundiff.py`: `METRICS` / `LAUNCH_KEYS` (what is compared), thresholds (`SCORE_TOL`, `VRAM_TOL`, `POWER_PCT`, `SPEED_PCT`), `render_html` (page), tests in `test_v241_rundiff.py`. |
+| Run-diff report | `rundiff.py`: `METRICS` / `LAUNCH_KEYS` (what is compared), thresholds (`SCORE_TOL`, `VRAM_TOL`, `POWER_PCT`, `SPEED_PCT`), `render_html` (page), tests in `test_rundiff.py`. |
 | Comparability rules (`--compare`, `--diff-runs`) | `compare.py` `_MUST_MATCH`, `_MUST_MATCH_CONFIG`, `_NOTE_LONGCTX`, `check()`. |
 | CLI flag | `cli._parser()` and dispatch in `main()`; README usage; this file's section 3. |
 | Settings page | `ui/server.py` and `ui/settings.html`. |
@@ -289,27 +289,27 @@ Mocks:
 - `run_factory.py`: synthetic finished runs written by the real JSON writer, with per-question details and planted
   changes.
 
-Helpers other tests import: `test_pipeline.run_cli`, `test_v21.server`.
+Helpers other tests import: `test_pipeline.run_cli`, `test_concurrency_funnel.server`, `test_agent_scoring._row`/`cfg`, `test_ui._req`/`ui`.
 
 | Changing | Look at |
 | --- | --- |
-| scoring, agent, depth, long-ctx basis | `test_units.py`, `test_v23_agent.py`, `test_v23_depth.py`, `test_v24.py`, `test_v244_fixes.py` (failed speed tests), `test_review2_ties.py` (tie marker) |
-| evals, streaming, cache, think budget | `test_pipeline.py`, `test_streaming.py`, `test_think_budget.py`, `test_v21.py`, `test_v22.py`, `test_v236_runner.py`, `test_v237.py`, `test_v242_fixes.py`, `test_v244_fixes.py`, `test_v245_grading_key.py` |
-| funnel, tool calling, accuracy charts | `test_v233.py`, `test_v236_tools_funnel_charts.py` |
-| code sandbox (Docker flags, subprocess hardening), `wait_ready`, long-ctx resume | `test_review2_gaps.py`, `test_review2_sandbox.py`, `test_units.py` |
+| scoring, agent, depth, long-ctx basis | `test_units.py`, `test_agent_scoring.py`, `test_prefill_depth.py`, `test_rescore_cli.py`, `test_speed_lcb_retries.py` (failed speed tests), `test_agent_ties.py` (tie marker) |
+| evals, streaming, cache, think budget, template fallback | `test_pipeline.py`, `test_streaming.py`, `test_think_budget.py`, `test_template_fallback.py`, `test_concurrency_funnel.py`, `test_gguf_modelinfo.py`, `test_runner_integrity.py`, `test_haystack_cache.py`, `test_longctx_retry_fixes.py`, `test_nothink_lcb_fixes.py`, `test_speed_lcb_retries.py`, `test_grading_key.py` |
+| funnel, tool calling, accuracy charts | `test_funnel_hard_rules.py`, `test_tools_funnel_charts.py` |
+| code sandbox (Docker flags, subprocess hardening), `wait_ready`, long-ctx resume | `test_outage_resume_docker.py`, `test_sandbox_hardening.py`, `test_units.py` |
 | `--compare`, sanity check | `test_cache_compare.py` |
-| `--rescore`, `--forget-run`, `--estimate` | `test_v24.py` |
-| `--diff-runs` | `test_v241_rundiff.py` |
-| settings (`.env.example`, envspec, defaults) | `test_envspec.py`, `test_v234_defaults.py` |
-| dashboard, settings page | `test_v23_dashboard.py`, `test_v23_ui.py` |
-| resume, outage, status, lock, timing | `test_v231.py` |
+| `--rescore`, `--forget-run`, `--estimate` | `test_rescore_cli.py` |
+| `--diff-runs` | `test_rundiff.py` |
+| settings (`.env.example`, envspec, defaults) | `test_envspec.py`, `test_defaults.py` |
+| dashboard, settings page | `test_dashboard.py`, `test_ui.py` |
+| resume, outage, status, lock, timing | `test_resume_outage.py` |
 | pause, thermal guard | `test_pause.py` |
 
 Also run `python benchmark.py --demo` before handing over.
 
 Not testable here: GPU/NVML/RAPL, real llama-server restarts, Docker, Hugging Face downloads.
 
-Known flake: `test_v23_ui.py::test_run_lock` (passes alone).
+Known flake: `test_ui.py::test_run_lock` (passes alone).
 
 ## 9. Invariants (do not break)
 
