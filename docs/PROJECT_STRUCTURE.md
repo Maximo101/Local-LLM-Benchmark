@@ -1,4 +1,4 @@
-# PROJECT_STRUCTURE.md: navigation map for Local-LLM-Benchmark (v2.4.1)
+# PROJECT_STRUCTURE.md: navigation map for Local-LLM-Benchmark (v2.4.5)
 
 Read this file FIRST, then open only the files the task needs. It is self-contained: it describes every module, entry
 point, data flow, output file, test file and rule, so no other document is needed to find your way. It is a map, not
@@ -151,12 +151,15 @@ a run JSON use `tool.version`, never `tool.name`.
 - `locality.py`: whether llama-swap is on this machine.
 
 **Measurement**
-- `speed.py`: all speed/telemetry for ONE model (`bench_model`), `tokens_per_word`, `template_overhead`.
+- `speed.py`: all speed/telemetry for ONE model (`bench_model`), `tokens_per_word`, `template_overhead`,
+  `failed_long_prompt_tests` (v2.4.4: the row key `speed_failed`, JSON group `context`; a failed test counts 0 in
+  `scoring.speed_factor`, a test switched off for the run is left out).
 - `telemetry/gpu.py` (NVML, nvidia-smi fallback), `telemetry/host.py` (RAPL, Home Assistant, RAM, server process),
   `telemetry/hardware.py` (header text).
 
 **Evaluation (`evals/`)**
 - `datasets.py`: load/sample HF datasets, prompt builders, `build_items`, `download_datasets`.
+- `lcb_exclude.py`: maintained LiveCodeBench skip list (interactive / multi-answer problems dropped after sampling).
 - `runner.py`: `EvalPhase`, `ModelEval`, `DatasetRun` (async orchestration, retries, outage re-ask, aggregation;
   writes `eval_details_<stamp>.jsonl`). Start at `EvalPhase.run` and `_model_stage`.
 - `transport.py`: aiohttp / thread chat.
@@ -169,14 +172,25 @@ a run JSON use `tool.version`, never `tool.name`.
 - `longctx.py`: needle haystack, `run_longctx`, `borderline`.
 - `sandbox.py` + `sandbox_runner.py`: run model-written code (Docker or restricted subprocess). `sandbox_runner.py`
   executes INSIDE the sandbox and is never imported by the tool.
+  Subprocess mode: `unshare -rn` required unless `EVAL_CODE_SANDBOX_ALLOW_NETWORK=true`; the runner is a child
+  subreaper with RLIMIT_NPROC (own count under `unshare -r`); without a user namespace the limit is per user, so
+  `run_in_sandbox` grades programs one at a time (`_SHARED_NPROC_LOCK`). Tests that need the opt-in use the
+  `sandbox_network_opt_in` fixture (`selftests/conftest.py`, not autouse).
 - `cache.py`: per-question `ResultCache`, `model_fingerprint`, `question_key`, `budget_free_key`, `fits_budget`,
-  `GRADER_VERSION`, `SanityCheck`, `build_changes`.
+  `GRADER_VERSION`, `SanityCheck`, `build_changes`. Per-dataset `DATASET_GRADER_VERSION` (LiveCodeBench 2.1.2).
+  v2.4.5: the question / budget-free / response keys hold only what changes the REPLY; `grading_key` (grader version
+  + `GRADING_SETTINGS`: code timeout, LCB tests, strict tool calls, per dataset) is stored in each record, and a hit
+  whose grading key differs is re-graded locally (`runner.DatasetRun._regrade_hit`, `regrade_text`).
+  v2.4.4: `cacheable` / `infra_failure` / `reask_worthy`: a record with an attempt that ended in an error, or a
+  sandbox / grader / test-load failure, is an API error and is never stored or served.
 - `funnel.py`: confidence-interval gates between nested stages (pure logic).
 
 **Scoring**
 - `scoring.py`: `FIELDS` (= CSV header), `blank`, `finalize()` and its helpers `_fill_agent_scores` ->
   `_fill_agent_scores_core` (tie-zone bar from fully judged models) + `_fill_rank_states`, `_apply_sq_basis`,
-  `_fill_budget`, `_fill_sweet`, `speed_factor`.
+  `_fill_budget`, `_fill_sweet`, `speed_factor`. Display only (review F5): `one_miss_cost`, `_fill_ties`
+  (`agent_miss_cost`, `agent_tie_with` = the next-lower model, pairwise and not transitive; finalize(ties=False) for
+  the re-scored copies), `tie_lines` (log / `--rescore`).
 - `agent.py` (pure logic): Agent composite, usable context, context curve, tool minimum, exclusion rules,
   `basis_labels`, `row_lengths`, `lc_value`, `lc_n`.
 
@@ -255,7 +269,7 @@ stamps, so it leaves them.
 | Ranking / Agent score | `scoring.py` + `agent.py`. Show old vs new with `--rescore` / `--diff-runs --diff-rescore`; a weaker model must never rank higher by accident. |
 | New result column | prefer a non-CSV row key (adding to `scoring.FIELDS` changes the CSV header); add it to a `json_out._GROUPS` group; show it via `dashboard.html` columns + `COLINFO`. |
 | Dashboard look/columns | `reporting/dashboard.html`, `dashboard.py`, `colours.py`. |
-| Run-diff report | `rundiff.py`: `METRICS` / `LAUNCH_KEYS` (what is compared), thresholds (`SCORE_TOL`, `VRAM_TOL`, `POWER_PCT`, `SPEED_PCT`), `render_html` (page), tests in `test_v241_rundiff.py`. |
+| Run-diff report | `rundiff.py`: `METRICS` / `LAUNCH_KEYS` (what is compared), thresholds (`SCORE_TOL`, `VRAM_TOL`, `POWER_PCT`, `SPEED_PCT`), `render_html` (page), tests in `test_rundiff.py`. |
 | Comparability rules (`--compare`, `--diff-runs`) | `compare.py` `_MUST_MATCH`, `_MUST_MATCH_CONFIG`, `_NOTE_LONGCTX`, `check()`. |
 | CLI flag | `cli._parser()` and dispatch in `main()`; README usage; this file's section 3. |
 | Settings page | `ui/server.py` and `ui/settings.html`. |
@@ -275,26 +289,27 @@ Mocks:
 - `run_factory.py`: synthetic finished runs written by the real JSON writer, with per-question details and planted
   changes.
 
-Helpers other tests import: `test_pipeline.run_cli`, `test_v21.server`.
+Helpers other tests import: `test_pipeline.run_cli`, `test_concurrency_funnel.server`, `test_agent_scoring._row`/`cfg`, `test_ui._req`/`ui`.
 
 | Changing | Look at |
 | --- | --- |
-| scoring, agent, depth, long-ctx basis | `test_units.py`, `test_v23_agent.py`, `test_v23_depth.py`, `test_v24.py` |
-| evals, streaming, cache, think budget | `test_pipeline.py`, `test_streaming.py`, `test_think_budget.py`, `test_v21.py`, `test_v22.py`, `test_v236_runner.py`, `test_v237.py` |
-| funnel, tool calling, accuracy charts | `test_v233.py`, `test_v236_tools_funnel_charts.py` |
+| scoring, agent, depth, long-ctx basis | `test_units.py`, `test_agent_scoring.py`, `test_prefill_depth.py`, `test_rescore_cli.py`, `test_speed_lcb_retries.py` (failed speed tests), `test_agent_ties.py` (tie marker) |
+| evals, streaming, cache, think budget, template fallback | `test_pipeline.py`, `test_streaming.py`, `test_think_budget.py`, `test_template_fallback.py`, `test_concurrency_funnel.py`, `test_gguf_modelinfo.py`, `test_runner_integrity.py`, `test_haystack_cache.py`, `test_longctx_retry_fixes.py`, `test_nothink_lcb_fixes.py`, `test_speed_lcb_retries.py`, `test_grading_key.py` |
+| funnel, tool calling, accuracy charts | `test_funnel_hard_rules.py`, `test_tools_funnel_charts.py` |
+| code sandbox (Docker flags, subprocess hardening), `wait_ready`, long-ctx resume | `test_outage_resume_docker.py`, `test_sandbox_hardening.py`, `test_units.py` |
 | `--compare`, sanity check | `test_cache_compare.py` |
-| `--rescore`, `--forget-run`, `--estimate` | `test_v24.py` |
-| `--diff-runs` | `test_v241_rundiff.py` |
-| settings (`.env.example`, envspec, defaults) | `test_envspec.py`, `test_v234_defaults.py` |
-| dashboard, settings page | `test_v23_dashboard.py`, `test_v23_ui.py` |
-| resume, outage, status, lock, timing | `test_v231.py` |
+| `--rescore`, `--forget-run`, `--estimate` | `test_rescore_cli.py` |
+| `--diff-runs` | `test_rundiff.py` |
+| settings (`.env.example`, envspec, defaults) | `test_envspec.py`, `test_defaults.py` |
+| dashboard, settings page | `test_dashboard.py`, `test_ui.py` |
+| resume, outage, status, lock, timing | `test_resume_outage.py` |
 | pause, thermal guard | `test_pause.py` |
 
 Also run `python benchmark.py --demo` before handing over.
 
 Not testable here: GPU/NVML/RAPL, real llama-server restarts, Docker, Hugging Face downloads.
 
-Known flake: `test_v23_ui.py::test_run_lock` (passes alone).
+Known flake: `test_ui.py::test_run_lock` (passes alone).
 
 ## 9. Invariants (do not break)
 
