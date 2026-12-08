@@ -315,27 +315,34 @@ def _uncached_work(shape, cached_share):
 
 
 def _strata_models(cfg):
-    """The one model a Strata run benchmarks, named as the run names it (SECONDARY_MODEL, else the first id from
-    Strata's /v1/models, else "strata"), after INCLUDE/EXCLUDE/MODEL_FILTER. [] if Strata is not configured."""
-    from .client import make_session, select_models
+    """Models a secondary run benchmarks (SECONDARY_MODEL if forced, else all ids from /v1/models, else "strata"),
+    after INCLUDE/EXCLUDE/MODEL_FILTER. [] if no secondary server is configured."""
+    from .client import detect_secondary_name, make_session, select_models
     if not getattr(cfg, "strata_url", None):
         return []
-    name = cfg.strata_model or getattr(cfg, "strata_model_id", None)
-    if not name:
-        try:
-            s = make_session(cfg, "strata")
-            r = s.get(cfg.strata_url + "/v1/models", timeout=5)
-            data = r.json().get("data") or [] if r.ok else []
-            name = data[0].get("id") if data and isinstance(data[0], dict) else None
-        except Exception:
-            name = None
-    return select_models(cfg, [name or "strata"])
+    if cfg.strata_model:
+        return select_models(cfg, [cfg.strata_model])
+    ids = []
+    try:
+        s = make_session(cfg, "strata")
+        r = s.get(cfg.strata_url + "/v1/models", timeout=5)
+        if r.ok:
+            data = r.json().get("data") or []
+            ids = [m["id"] for m in data if isinstance(m, dict) and m.get("id")]
+            if not getattr(cfg, "secondary_name", None) and not getattr(cfg, "secondary_name_detected", None):
+                cfg.secondary_name_detected = detect_secondary_name(headers=r.headers, models_data=data)
+    except Exception:
+        ids = []
+    if not ids and getattr(cfg, "strata_model_id", None):
+        ids = [cfg.strata_model_id]
+    return select_models(cfg, ids or ["strata"])
 
 
 def _models(cfg, history):
     from .client import make_session, select_models
-    if getattr(cfg, "backend", None) == "strata":                # the run already fell back to Strata: one model
-        return _strata_models(cfg), "Strata"
+    from .config import secondary_label
+    if getattr(cfg, "backend", None) == "strata":
+        return _strata_models(cfg), secondary_label(cfg)
     try:
         s = make_session(cfg, "llama-swap")
         r = s.get(cfg.models_url, timeout=5)
@@ -347,7 +354,7 @@ def _models(cfg, history):
         pass
     ids = _strata_models(cfg)                                    # --estimate on its own, llama-swap stopped
     if ids:
-        return ids, "Strata (llama-swap not reachable)"
+        return ids, f"{secondary_label(cfg)} (llama-swap not reachable)"
     return sorted(history), "history (server not reachable)"
 
 

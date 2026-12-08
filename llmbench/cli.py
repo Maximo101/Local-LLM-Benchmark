@@ -138,11 +138,15 @@ def _start_telemetry(cfg, session, models):
     host = HostMeter(cfg)
     host.ram.start()
     if cfg.backend == "strata":
+        from .client import detect_secondary_name
+        from .config import secondary_label
         host.ram.listen_port = urlparse(cfg.base_url).port or 80
         found = strata_discover(cfg, session)
         cfg.strata_details = strata_details(found)
         cfg.strata_ctx_detected = ctx_from_details(cfg.strata_details)
-        print(f"Strata: read {len(cfg.strata_details)} info endpoint(s); context "
+        if not cfg.secondary_name and not cfg.secondary_name_detected:
+            cfg.secondary_name_detected = detect_secondary_name(found=found)
+        print(f"{secondary_label(cfg)}: read {len(cfg.strata_details)} info endpoint(s); context "
               f"{cfg.strata_ctx or cfg.strata_ctx_detected or 'unknown'}")
     ha = None
     if host.rapl_ok:

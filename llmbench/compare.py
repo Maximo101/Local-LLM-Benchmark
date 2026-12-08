@@ -104,9 +104,20 @@ def find_runs(cfg, args):
                                                   p.name))
 
 
+def _backend_name(doc, short=False):
+    run = doc.get("run") or {}
+    cfg_snap = doc.get("config") or {}
+    if _backend(doc) == "strata":
+        return run.get("backend_name") or cfg_snap.get("secondary_name") or "Strata"
+    name = run.get("backend_name") or cfg_snap.get("server_name")
+    if name and name != "llama.cpp via llama-swap":
+        return name
+    return "llama-swap" if short else "llama.cpp via llama-swap"
+
+
 def label_of(doc, path):
     run = doc.get("run") or {}
-    b = "Strata" if _backend(doc) == "strata" else "llama-swap"
+    b = _backend_name(doc, short=True)
     rid = run.get("id") or Path(path).stem.replace("benchmark_", "")
     try:
         when = datetime.strptime(rid, "%Y%m%d_%H%M%S").strftime("%d %b %H:%M")
@@ -229,7 +240,7 @@ def compare_runs(cfg, args=None, force=False):
     base_cfg.output_dir.mkdir(parents=True, exist_ok=True)
     out = base_cfg.output_dir / f"benchmark_compare_{stamp}.html"
     host = docs[0].get("host") or {}
-    backends = list(dict.fromkeys("Strata" if _backend(d) == "strata" else "llama.cpp via llama-swap" for d in docs))
+    backends = list(dict.fromkeys(_backend_name(d) for d in docs))
     extra = {"compare": {"runs": [{"label": lbl, "file": Path(p).name, "models": len(d.get("models") or [])}
                                   for lbl, d, p in zip(labels, docs, paths)], "warnings": notes},
              "backend": " + ".join(backends)}

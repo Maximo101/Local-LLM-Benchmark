@@ -17,8 +17,12 @@ _PARAMS_RE = re.compile(r"(?<![A-Za-z0-9.])(\d+(?:\.\d+)?)[Bb](?![A-Za-z])")
 # at, used as its parameter count when the name carries no plain "<n>B". "A3B" (active, MoE) is never read as this.
 _EFFECTIVE_RE = re.compile(r"(?<![A-Za-z0-9])E(\d+(?:\.\d+)?)[Bb](?![A-Za-z])")
 _QUANT_RE = re.compile(
-    r"(?<![A-Za-z])(IQ\d_[A-Z]+|Q\d_K_[A-Z]+|Q\d_K|Q\d_\d|Q\d|BF16|F16|F32)(?![A-Za-z0-9])", re.I)
-_ACTIVE_RE = re.compile(r"(?<![A-Za-z0-9])A(\d+(?:\.\d+)?)B(?![A-Za-z])")
+    r"(?<![A-Za-z0-9])("
+    r"NVFP4|MXFP[468]|FP8(?:_E4M3(?:FN)?|_E5M2)?|FP(?:4|16|32)|"
+    r"W[48]A(?:4|8|16)|INT[48]|AWQ|GPTQ|EXL[23]|"
+    r"TQ\d_\d|IQ\d_[A-Z]+|IQ\d|Q\d_K_[A-Z]+|Q\d_K|Q\d_\d|Q\d|BF16|F16|F32"
+    r")(?![A-Za-z0-9])", re.I)
+_ACTIVE_RE = re.compile(r"(?<![A-Za-z0-9])A(\d+(?:\.\d+)?)B(?![A-Za-z])", re.I)
 
 
 def parse_params(name):
@@ -266,10 +270,18 @@ def agent_tolerance(best, cfg):
 
 
 # Typical bits per weight by quant name, for the no-eval proxy when the GGUF header could not be read.
-_QUANT_BPW = {"IQ1_S": 1.6, "IQ1_M": 1.8, "IQ2_XXS": 2.1, "IQ2_XS": 2.3, "IQ2_S": 2.5, "IQ2_M": 2.7, "Q2_K": 2.9,
-              "IQ3_XXS": 3.1, "IQ3_XS": 3.3, "IQ3_S": 3.4, "IQ3_M": 3.7, "Q3_K_S": 3.5, "Q3_K_M": 3.9, "Q3_K_L": 4.2,
-              "IQ4_XS": 4.3, "IQ4_NL": 4.5, "Q4_0": 4.5, "Q4_1": 5.0, "Q4_K_S": 4.6, "Q4_K_M": 4.9, "Q4_K_XL": 5.0,
-              "Q5_0": 5.5, "Q5_K_S": 5.5, "Q5_K_M": 5.7, "Q6_K": 6.6, "Q8_0": 8.5, "BF16": 16, "F16": 16, "F32": 32}
+_QUANT_BPW = {"IQ1_S": 1.6, "IQ1_M": 1.8, "IQ1": 1.7, "TQ1_0": 1.7, "TQ2_0": 2.1,
+              "IQ2_XXS": 2.1, "IQ2_XS": 2.3, "IQ2_S": 2.5, "IQ2_M": 2.7, "IQ2": 2.4, "Q2_K": 2.9,
+              "IQ3_XXS": 3.1, "IQ3_XS": 3.3, "IQ3_S": 3.4, "IQ3_M": 3.7, "IQ3": 3.4,
+              "Q3_K_S": 3.5, "Q3_K_M": 3.9, "Q3_K_L": 4.2,
+              "IQ4_XS": 4.3, "IQ4_NL": 4.5, "IQ4": 4.4, "Q4_0": 4.5, "Q4_1": 5.0,
+              "Q4_K_S": 4.6, "Q4_K_M": 4.9, "Q4_K_XL": 5.0,
+              "Q5_0": 5.5, "Q5_K_S": 5.5, "Q5_K_M": 5.7, "Q6_K": 6.6, "Q8_0": 8.5,
+              "MXFP4": 4.25, "NVFP4": 4.5, "FP4": 4.5, "MXFP6": 6.25,
+              "FP8": 8.0, "FP8_E4M3": 8.0, "FP8_E4M3FN": 8.0, "FP8_E5M2": 8.0, "MXFP8": 8.25,
+              "INT4": 4.5, "INT8": 8.5, "W4A16": 4.5, "W4A8": 4.5, "W8A8": 8.0, "W8A16": 8.0,
+              "AWQ": 4.3, "GPTQ": 4.3, "EXL2": 4.5, "EXL3": 4.5,
+              "BF16": 16, "F16": 16, "FP16": 16, "F32": 32, "FP32": 32}
 
 
 def proxy_quality(r):

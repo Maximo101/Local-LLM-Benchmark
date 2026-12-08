@@ -426,9 +426,17 @@ def bench_model(cfg, session, gpu, host, ha, model, unload_state) -> dict:
 def _bench_model(cfg, session, gpu, host, ha, model, unload_state) -> dict:
     r = blank(model)
     strata = cfg.backend == "strata"
-    if strata:      # no filename to parse, so take the model facts from .env
-        r.update(params_b=cfg.strata_params_b, active_b=cfg.strata_active_b,
-                 quant=cfg.strata_quant or parse_quant(cfg.strata_model_id or model))
+    meta = (getattr(cfg, "strata_models_meta", None) or {}).get(model) or {}
+    if strata:      # parse what the model id / /v1/models carries; fall back to SECONDARY_* from .env
+        from .scoring import parse_active, parse_params
+        q_name = parse_quant(model)
+        q_id = parse_quant(cfg.strata_model_id) if (cfg.strata_model_id and model == cfg.strata_model) else "unknown"
+        q = (q_name if q_name != "unknown" else None) or meta.get("quant") or cfg.strata_quant or (q_id if q_id != "unknown" else None) or "unknown"
+        r.update(params_b=parse_params(model) or cfg.strata_params_b,
+                 active_b=parse_active(model) or cfg.strata_active_b,
+                 quant=q)
+    elif meta.get("quant") and parse_quant(model) == "unknown":
+        r["quant"] = meta["quant"]
     try:
         with Clock(r, "settle"):
             base = _idle_baseline(cfg, session, gpu, host, model, strata, unload_state)

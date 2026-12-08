@@ -99,6 +99,13 @@ def config_from_json(cfg, doc):
     if snap.get("eval_temperature") == "server" or (doc.get("evaluation") or {}).get("temperature") == "server":
         cfg.eval_temperature = None
     host = doc.get("host") or {}
+    run = doc.get("run") or {}
+    if run.get("backend"):
+        cfg.backend = run["backend"]
+    if cfg.backend == "strata" and not getattr(cfg, "secondary_name", None):
+        cfg.secondary_name_detected = run.get("backend_name") or "Strata"
+    elif cfg.backend != "strata" and not getattr(cfg, "server_name", None) and run.get("backend_name"):
+        cfg.server_name_detected = run["backend_name"]
     cfg.gpu_backend_used = host.get("gpu_backend") or snap.get("gpu_backend_used") or "none"
     ev = doc.get("evaluation") or {}
     if ev.get("code_sandbox"):

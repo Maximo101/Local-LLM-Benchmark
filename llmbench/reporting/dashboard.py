@@ -6,8 +6,8 @@ import shutil
 from datetime import datetime
 from pathlib import Path
 
-from ..config import (AUTO_BUDGET, EVAL_SPECS, LONGCTX_SLOTS, PREFILL_SLOTS, SCRIPT_DIR, funnel_stages, temperature_label,
-                      think_budget_value)
+from ..config import (AUTO_BUDGET, EVAL_SPECS, LONGCTX_SLOTS, PREFILL_SLOTS, SCRIPT_DIR, backend_label,
+                      funnel_stages, temperature_label, think_budget_value)
 from ..evals.runner import tokens_label
 from .colours import scales_meta
 from .margin import margin_of_error
@@ -47,7 +47,7 @@ def render_dashboard(results, cfg, path, cpu_source="none", hardware="", partial
             "poll_ms": cfg.gpu_poll_ms, "cpu_source": cpu_source, "gpu_source": GPU_LABELS.get(cfg.gpu_backend_used, "nvidia-smi"), "prefill_words": cfg.prefill_words,
             "hardware": hardware, "currency": cfg.currency, "has_cost": cfg.rate_peak is not None,
             "rate_peak": cfg.rate_peak, "rate_off": cfg.rate_offpeak if cfg.rate_offpeak is not None else cfg.rate_peak,
-            "cache_test": cfg.cache_test, "backend": "Strata" if cfg.backend == "strata" else "llama.cpp via llama-swap",
+            "cache_test": cfg.cache_test, "backend": backend_label(cfg), "is_secondary": cfg.backend == "strata",
             "spill_threshold_gb": cfg.spill_threshold_gb,
             "has_speed": any(r.get("avg_tps") is not None for r in results), "agent_sec_ref": cfg.agent_sec_ref,
             "agent_acc_span": cfg.agent_acc_span, "agent_speed_weight": cfg.agent_speed_weight, "agent_tps_ref": cfg.agent_tps_ref,

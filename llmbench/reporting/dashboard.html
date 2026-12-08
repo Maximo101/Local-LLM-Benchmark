@@ -856,7 +856,7 @@ function agentWeights(){ return AGENT_BASIS ? esc(AGENT_BASIS) : 'evals 45% / to
 const COLINFO = {
  model:['Model','<b>Model</b><br>Name as served by llama-swap. Click a row to make it the baseline (other rows show % change).'],
  params_b:['Model','<b>Parameters</b><br>Total parameters in billions (GGUF header, else the file name). For a MoE this is all experts, not the active ones.'],
- quant:['Model','<b>Quantization</b><br>Weight format from the file name (e.g. Q4_K_M, IQ3_XXS). Lower bits = smaller and faster, but less accurate.'],
+ quant:['Model','<b>Quantization</b><br>Weight format from the model name or server metadata (e.g. Q4_K_M, IQ3_XXS, NVFP4, FP8). Lower bits = smaller and faster, but less accurate.'],
  arch:['Model','<b>Type</b><br>Dense or MoE, read from the GGUF header (expert count), not the name.'],
  attn_type:['Model','<b>Attention</b><br>Attention layout from the GGUF header: GQA, MLA, SWA (sliding window) or hybrid SSM. It decides how much KV cache each token costs.'],
  experts:['Model','<b>Experts</b><br>MoE experts used per token, of the total.'],
@@ -1327,7 +1327,7 @@ if (EV.length || LCL.length){
   $('evcharts').innerHTML = [...EVKINDS.map(([k,t])=>['ev'+k,t]), ...(LCL.length?[['evlong',`Long-context retrieval (${LC.keys} keys per prompt, KV &ge; ${esc(LC.kv_min)})`]]:[]), ['evspeed','Quality vs speed (top-right is best)'+FITNOTE]].map(chartCard).join('');
 }
 if (META.strata_details && META.strata_details.length)
-  $('sdetails').innerHTML = '<details class="card"><summary><b>Strata details</b> <span class="sub">(read from its API; click to expand)</span></summary>' +
+  $('sdetails').innerHTML = `<details class="card"><summary><b>${esc(META.backend)} details</b> <span class="sub">(read from its API; click to expand)</span></summary>` +
     META.strata_details.map(([p,rows])=>`<h3>${esc(p)}</h3><table class="qt">${rows.map(([k,v])=>`<tr><td style="text-align:left">${esc(k)}</td><td style="text-align:left">${esc(v)}</td></tr>`).join('')}</table>`).join('') + '</details>';
 if (!META.has_speed){      // evals-only run: no speed / hardware data to show
   $('speedtop').hidden = true; $('quantsec').hidden = true;
@@ -1382,7 +1382,7 @@ relScales(); buildViewbar(); buildFilters(); bindTable(); bindColPanel(); render
 
 $('meth').innerHTML = `<ul>
  ${!META.has_speed?'':`<li><b>Backend:</b> ${esc(META.backend)} (OpenAI-compatible <code>/v1/chat/completions</code>), non-streaming. The prompt cache is disabled for all speed tests.</li>
- <li><b>Per model:</b> ${META.backend==='Strata'?'single always-loaded model (no unload, load time or VRAM delta); idle power sampled with the model resident':'all models unloaded &rarr; idle baseline sampled &rarr; cold load (Load s)'} &rarr; Technical, Logic${META.prefill_words?` and prefill (~${META.prefill_words}-word, unique prompt)`:''} tests, median of ${META.runs} run(s).</li>
+ <li><b>Per model:</b> ${(META.is_secondary||META.backend==='Strata')?'secondary engine (no unload or cold-load delta); idle power sampled with the server resident':'all models unloaded &rarr; idle baseline sampled &rarr; cold load (Load s)'} &rarr; Technical, Logic${META.prefill_words?` and prefill (~${META.prefill_words}-word, unique prompt)`:''} tests, median of ${META.runs} run(s).</li>
  <li><b>Prompts:</b> Technical &mdash; &ldquo;${esc(META.prompts[0])}&rdquo;; Logic &mdash; &ldquo;${esc(META.prompts[1])}&rdquo;.</li>
  <li><b>Speed:</b> <code>timings.predicted_per_second</code>, falling back to completion_tokens / wall time. <b>TTFT</b> is approximated by <code>timings.prompt_ms</code>; <b>Prefill t/s</b> is <code>timings.prompt_per_second</code> on the long prompt (<b>Prefill tok</b> = its size).</li>
  <li><b>Ctx</b> is the context size the model was loaded with (read from llama-server <code>/props</code>). VRAM and prefill speed depend on it, so compare models with similar Ctx.</li>

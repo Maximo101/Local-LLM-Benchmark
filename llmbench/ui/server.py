@@ -428,13 +428,15 @@ def list_server_models(values):
     key = _pick(values, "SERVER_API_KEY") or _pick(saved, "SERVER_API_KEY")
     surl = (_pick(values, "SECONDARY_URL") or "").strip().rstrip("/")
     skey = _pick(values, "SECONDARY_API_KEY") or _pick(saved, "SECONDARY_API_KEY")
-    backend, note = "llama-swap", None
+    pname = (_pick(values, "SERVER_NAME") or _pick(saved, "SERVER_NAME") or "").strip() or None
+    backend, note = pname or "Main server", None
     try:
         ids = _fetch_model_ids(url, key)
         err = None if ids else f"{url}/v1/models lists no models"
     except Exception as e:                                      # shown on the page, never fatal
         ids, err = [], f"{url}/v1/models: {e.__class__.__name__}: {e}"
     if not ids and surl and surl != url:
+        sname = (_pick(values, "SECONDARY_NAME") or _pick(saved, "SECONDARY_NAME") or "").strip() or None
         try:
             ids = _fetch_model_ids(surl, skey, strata=True)
             name = (values.get("SECONDARY_MODEL") or "").strip()
@@ -442,10 +444,11 @@ def list_server_models(values):
                 ids = [name] + ids
             elif not ids:
                 ids = [name or "strata"]
-            backend, url = "Strata", surl
-            note = f"llama-swap did not answer ({err}); listing Strata at {surl}, as a run would."
+            backend, url = sname or "Secondary", surl
+            note = f"Main server did not answer ({err}); listing {backend} at {surl}, as a run would."
         except Exception as e:
-            return {"error": f"{err}; Strata {surl}/v1/models: {e.__class__.__name__}: {e}", "models": []}
+            lbl = sname or "Secondary"
+            return {"error": f"{err}; {lbl} {surl}/v1/models: {e.__class__.__name__}: {e}", "models": []}
     elif not ids:
         return {"error": err, "models": []}
     lst = lambda k: tuple(x.strip().strip('"').strip("'") for x in (values.get(k) or "").split(",") if x.strip())

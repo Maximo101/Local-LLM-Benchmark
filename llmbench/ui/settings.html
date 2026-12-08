@@ -225,7 +225,7 @@ function gpuGuide(){
   ${g.table.map(r=>`<tr class="pick ${String(r[5])===cur||(cur==='auto'&&g.source===r[0]+' (detected)')?'me':''}" data-bw="${r[5]}"><td><b>${esc(r[0])}</b></td><td>${esc(r[1])}</td><td>${esc(r[2])}</td><td>${esc(r[3])}</td><td>${esc(r[4])}</td><td>${Number(r[5]).toLocaleString()} GB/s</td><td class="use">${esc(r[6])}</td></tr>`).join('')}</table>
   <p>Bandwidths are the published memory specifications. Apple, AMD and Intel GPUs are not detected: enter their bandwidth by hand.</p></details>`;
 }
-const tempGuide = k => `<details class="guide"><summary>Guide: server or a number?</summary><p><b>server</b> (recommended) sends no temperature, so each model uses the sampling in its llama-swap config (<code>--temp</code>, <code>--top-k</code>, ...): the results match how you actually run the models. A number overrides every model's <code>--temp</code>${k==='EVAL_TEMPERATURE'?' (0 = greedy: repeatable, but some models loop or overthink without their recommended sampling). Changing it re-asks every cached answer, and runs with different values can\'t be combined with --compare':''}.</p></details>`;
+const tempGuide = k => `<details class="guide"><summary>Guide: server or a number?</summary><p><b>server</b> (recommended) sends no temperature, so each model uses the server's own sampling config (<code>--temp</code>, <code>--top-k</code>, ...): the results match how you actually run the models. A number overrides every model's <code>--temp</code>${k==='EVAL_TEMPERATURE'?' (0 = greedy: repeatable, but some models loop or overthink without their recommended sampling). Changing it re-asks every cached answer, and runs with different values can\'t be combined with --compare':''}.</p></details>`;
 const sanityGuide = () => {
   const raw = parseFloat(String(shown(ent('EVAL_SANITY_PCT')) || '').trim());
   const set = isNaN(raw) ? 0 : Math.max(0, Math.min(100, raw)), base = set || 20;       /* 0 = off: show the example from 20% */
@@ -511,7 +511,7 @@ function progress(s){                  /* run_status.json: phase, model i of N, 
 }
 async function startRun(mode){
   if (changed().length && !confirm('There are unsaved changes: the run uses the SAVED .env. Start anyway?')) return;
-  if (S.remote && mode !== 'evals' && !confirm('llama-swap is on another machine: the speed test would record THIS machine\'s GPU, VRAM, power and RAM, and the VRAM budget checks would use this GPU. Start anyway? (Evals only is fine from here.)')) return;
+  if (S.remote && mode !== 'evals' && !confirm('The inference server is on another machine: the speed test would record THIS machine\'s GPU, VRAM, power and RAM, and the VRAM budget checks would use this GPU. Start anyway? (Evals only is fine from here.)')) return;
   const what = mode==='probe' ? 'a batch probe (loads up to 4 models, BATCH_PROBE_MODELS / BATCH_PROBE_LEVELS)'
     : mode==='resume' ? 'the last run that stopped (--resume: finished speed tests are kept, answered questions come from the cache)' : `a ${mode==='all'?'full':mode+'-only'} benchmark run`;
   if (!confirm(`Start ${what} now? It runs on this machine and keeps going if you close the page.`)) return;

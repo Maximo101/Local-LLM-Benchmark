@@ -384,8 +384,13 @@ class Config:
     tech_prompt: str
     logic_prompt: str
     backend: str = "llama-swap"       # set at run time: "llama-swap" or "strata"
-    strata_model_id: str | None = None      # id reported by Strata's /v1/models
-    strata_ctx_detected: int | None = None  # context size read from Strata's API
+    server_name: str | None = None              # SERVER_NAME: display name for the main server
+    server_name_detected: str | None = None     # engine name inferred from the main server's headers / API
+    secondary_name: str | None = None           # SECONDARY_NAME: display name for the secondary server
+    secondary_name_detected: str | None = None  # engine name inferred from the secondary server's headers / API
+    strata_model_id: str | None = None      # first id reported by the secondary server's /v1/models
+    strata_models_meta: dict | None = None  # {model_id: {quant, ctx}} parsed from /v1/models entries (main or secondary)
+    strata_ctx_detected: int | None = None  # context size read from the secondary server's API
     strata_details: list | None = None      # [[endpoint, [[key, value], ...]], ...] for the dashboard
     # --- model selection ---
     include_models: tuple = ()              # empty = all models
@@ -787,6 +792,8 @@ def load_config() -> Config:
         currency=_env("CURRENCY_SYMBOL", "$"),
         hw_cpu=_env("HW_CPU"), hw_ram=_env("HW_RAM"), hw_gpu=_env("HW_GPU"),
         strata_url=(_env("SECONDARY_URL") or "").rstrip("/") or None,
+        server_name=(_env("SERVER_NAME") or "").strip() or None,
+        secondary_name=(_env("SECONDARY_NAME") or "").strip() or None,
         strata_api_key=_env("SECONDARY_API_KEY"),
         strata_model=_env("SECONDARY_MODEL"),
         strata_params_b=_env("SECONDARY_PARAMS_B", None, float),
@@ -952,3 +959,22 @@ def temperature_label(cfg):
         return "each model's own sampling (EVAL_TEMPERATURE=server)"
     base = f"temperature {cfg.eval_temperature:g}"
     return base + (f"; own sampling for models matching {cfg.eval_server_sampling!r}" if cfg.eval_server_sampling else "")
+
+
+def primary_label(cfg):
+    """Display name for the main server (SERVER_NAME, else auto-detected, else 'llama.cpp via llama-swap')."""
+    return (getattr(cfg, "server_name", None)
+            or getattr(cfg, "server_name_detected", None)
+            or "llama.cpp via llama-swap")
+
+
+def secondary_label(cfg):
+    """Display name for the secondary server (SECONDARY_NAME, else auto-detected, else 'Secondary')."""
+    return (getattr(cfg, "secondary_name", None)
+            or getattr(cfg, "secondary_name_detected", None)
+            or "Secondary")
+
+
+def backend_label(cfg):
+    """Human-readable engine label for dashboard headers, logs and results.json."""
+    return secondary_label(cfg) if getattr(cfg, "backend", None) == "strata" else primary_label(cfg)

@@ -151,7 +151,7 @@ def _model_entry(r):
 
 def _config_snapshot(cfg):
     snap = {k: v for k, v in dataclasses.asdict(cfg).items()
-            if k not in _SECRETS and k not in ("strata_details", "eval_info", "eval_pools")}
+            if k not in _SECRETS and k not in ("strata_details", "strata_models_meta", "eval_info", "eval_pools")}
     snap["ha_configured"] = bool(cfg.ha_url and cfg.ha_token and cfg.ha_cpu_entity)
     snap["api_key_set"] = bool(cfg.api_key)
     return snap
@@ -160,6 +160,7 @@ def _config_snapshot(cfg):
 def build_report(results, cfg, info):
     """`info` carries run-level facts gathered by the CLI: stamp, started/finished (epoch s), hardware, cpu_source,
     mode, status, artifact paths."""
+    from ..config import backend_label
     ds_info = cfg.eval_info or {}
     datasets = {}
     for key, spec in EVAL_SPECS.items():
@@ -176,7 +177,7 @@ def build_report(results, cfg, info):
         "run": {"id": info.get("stamp"), "started_at": iso(started), "finished_at": iso(finished),
                 "duration_s": round(finished - started, 1) if started and finished else None,
                 "status": info.get("status", "complete"), "mode": info.get("mode"),
-                "backend": cfg.backend, "base_url": cfg.base_url,
+                "backend": cfg.backend, "backend_name": backend_label(cfg), "base_url": cfg.base_url,
                 "models_total": len(results), "models_ok": sum(r["status"] == "ok" for r in results),
                 "timing": run_timing(results, info)},
         "host": {"hardware": info.get("hardware"), "platform": platform.platform(),
