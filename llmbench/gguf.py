@@ -35,7 +35,9 @@ _MAX_KEEP_ARRAY = 4096          # longer arrays (tokenizer vocab, merges) are sk
 KV_TYPE_BYTES = {"f32": 4.0, "f16": 2.0, "bf16": 2.0, "q8_0": 34 / 32, "q5_1": 24 / 32, "q5_0": 22 / 32,
                  "q4_1": 20 / 32, "q4_0": 18 / 32, "iq4_nl": 18 / 32}
 # Lower number = lower precision. Used to compare a KV type against a required minimum (e.g. "at least q8_0").
-KV_PRECISION = {"f32": 9, "f16": 8, "bf16": 8, "q8_0": 7, "q5_1": 6, "q5_0": 5, "q4_1": 4, "iq4_nl": 3, "q4_0": 3}
+KV_PRECISION = {"f32": 9, "fp32": 9, "f16": 8, "fp16": 8, "bf16": 8,
+                "q8_0": 7, "fp8": 7, "int8": 7, "q5_1": 6, "q5_0": 5, "q4_1": 4,
+                "iq4_nl": 3, "q4_0": 3, "fp4": 3, "int4": 3}
 
 # llama.cpp's hard-coded sliding-window layouts, for files that do not store the pattern. period N = every N-th layer
 # (the last one of each group) uses full attention, the others use the sliding window.
@@ -202,14 +204,16 @@ def _attention_type(meta, arch, head_kv, kinds, n_head):
 
 def _params(tensors, n_expert, n_used):
     """(total params, active params or None) from the tensor table. Routed expert tensors (`*_exps`) count only
-    n_used / n_expert towards the active figure; shared experts (`*_shexp`) and everything else always count."""
+    n_used / n_expert towards the active figure; per-layer token-embedding lookup tables (`per_layer_token_embd`)
+    are indexed by one token row per step (not active weights), so they count in total params but not active."""
     total = sum(n for _, n in tensors)
     if not n_expert or n_expert <= 1:
         return total, None
     experts = sum(n for name, n in tensors if "_exps" in name)
     if not experts:
         return total, None
-    return total, total - experts + experts * (n_used or 1) / n_expert
+    ple = sum(n for name, n in tensors if "per_layer_token_embd" in name)
+    return total, total - experts - ple + experts * (n_used or 1) / n_expert
 
 
 def kv_bytes(info, ctk="f16", ctv="f16"):

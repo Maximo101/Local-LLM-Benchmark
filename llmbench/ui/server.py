@@ -86,7 +86,7 @@ def _pick(vals, key):
 
 def clean_host(v):
     """UI_HOST as an address to listen on: a URL or host:port written there is cut down to the host
-    ("http://192.168.2.200:41010/" -> "192.168.2.200"); "[::1]" -> "::1"."""
+    ("http://192.168.1.50:41010/" -> "192.168.1.50"); "[::1]" -> "::1"."""
     v = (v or "").strip()
     if "://" in v:
         v = v.split("://", 1)[1]
@@ -428,13 +428,15 @@ def list_server_models(values):
     key = _pick(values, "SERVER_API_KEY") or _pick(saved, "SERVER_API_KEY")
     surl = (_pick(values, "SECONDARY_URL") or "").strip().rstrip("/")
     skey = _pick(values, "SECONDARY_API_KEY") or _pick(saved, "SECONDARY_API_KEY")
-    backend, note = "llama-swap", None
+    pname = (_pick(values, "SERVER_NAME") or _pick(saved, "SERVER_NAME") or "").strip() or None
+    backend, note = pname or "Main server", None
     try:
         ids = _fetch_model_ids(url, key)
         err = None if ids else f"{url}/v1/models lists no models"
     except Exception as e:                                      # shown on the page, never fatal
         ids, err = [], f"{url}/v1/models: {e.__class__.__name__}: {e}"
     if not ids and surl and surl != url:
+        sname = (_pick(values, "SECONDARY_NAME") or _pick(saved, "SECONDARY_NAME") or "").strip() or None
         try:
             ids = _fetch_model_ids(surl, skey, strata=True)
             name = (values.get("SECONDARY_MODEL") or "").strip()
@@ -442,10 +444,11 @@ def list_server_models(values):
                 ids = [name] + ids
             elif not ids:
                 ids = [name or "strata"]
-            backend, url = "Strata", surl
-            note = f"llama-swap did not answer ({err}); listing Strata at {surl}, as a run would."
+            backend, url = sname or "Secondary", surl
+            note = f"Main server did not answer ({err}); listing {backend} at {surl}, as a run would."
         except Exception as e:
-            return {"error": f"{err}; Strata {surl}/v1/models: {e.__class__.__name__}: {e}", "models": []}
+            lbl = sname or "Secondary"
+            return {"error": f"{err}; {lbl} {surl}/v1/models: {e.__class__.__name__}: {e}", "models": []}
     elif not ids:
         return {"error": err, "models": []}
     lst = lambda k: tuple(x.strip().strip('"').strip("'") for x in (values.get(k) or "").split(",") if x.strip())
@@ -713,7 +716,12 @@ class Handler(BaseHTTPRequestHandler):
         if p == "/":
             return self._send(200, PAGE.read_bytes(), "text/html", page=True)
         if p == "/api/state":
-            return self._send(200, self.server.state())
+            try:
+                return self._send(200, self.server.state())
+            except FileNotFoundError as e:
+                if Path(e.filename or "").name == ".env.example" or not envspec.EXAMPLE_PATH.is_file():
+                    return self._err(500, "'.env.example' not found next to benchmark.py – copy it from the repo")
+                return self._err(500, str(e))
         if p == "/api/run":
             return self._send(200, run_state())
         if p == "/api/log":

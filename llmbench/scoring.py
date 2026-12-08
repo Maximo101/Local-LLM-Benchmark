@@ -17,8 +17,12 @@ _PARAMS_RE = re.compile(r"(?<![A-Za-z0-9.])(\d+(?:\.\d+)?)[Bb](?![A-Za-z])")
 # at, used as its parameter count when the name carries no plain "<n>B". "A3B" (active, MoE) is never read as this.
 _EFFECTIVE_RE = re.compile(r"(?<![A-Za-z0-9])E(\d+(?:\.\d+)?)[Bb](?![A-Za-z])")
 _QUANT_RE = re.compile(
-    r"(?<![A-Za-z])(IQ\d_[A-Z]+|Q\d_K_[A-Z]+|Q\d_K|Q\d_\d|Q\d|BF16|F16|F32)(?![A-Za-z0-9])", re.I)
-_ACTIVE_RE = re.compile(r"(?<![A-Za-z0-9])A(\d+(?:\.\d+)?)B(?![A-Za-z])")
+    r"(?<![A-Za-z0-9])("
+    r"NVFP4|MXFP[468]|FP8(?:_E4M3(?:FN)?|_E5M2)?|FP(?:4|16|32)|"
+    r"W[48]A(?:4|8|16)|INT[48]|AWQ|GPTQ|EXL[23]|"
+    r"TQ\d_\d|IQ\d_[A-Z]+|IQ\d|Q\d_K_[A-Z]+|Q\d_K|Q\d_\d|Q\d|BF16|F16|F32"
+    r")(?![A-Za-z0-9])", re.I)
+_ACTIVE_RE = re.compile(r"(?<![A-Za-z0-9])A(\d+(?:\.\d+)?)B(?![A-Za-z])", re.I)
 
 
 def parse_params(name):
@@ -57,7 +61,9 @@ LAUNCH_FIELDS = ["kv_type", "flash_attn", "ngl", "n_cpu_moe", "ubatch", "batch",
 GGUF_FIELDS = ["gguf_gb", "mmproj_gb", "bpw", "gguf_arch", "attn_type", "n_layers", "full_attn_layers", "swa_layers",
                "n_ctx_train", "expert_count", "expert_used", "kv_kib_token", "kv_swa_gb", "kv_approx", "kv_gb_ctx",
                "max_ctx_vram", "tok_per_word"]
-CTX_FIELDS = ["ctx_ok"] + [f"prefill_{v}_tps" for v in PREFILL_SLOTS.values()] \
+_ORIG_PREFILL_SLOTS = ("8k", "16k", "32k", "64k", "128k")
+_ORIG_PREFILL_TOKENS = (8192, 16384, 32768, 65536, 131072)
+CTX_FIELDS = ["ctx_ok"] + [f"prefill_{v}_tps" for v in _ORIG_PREFILL_SLOTS] \
     + ["agent_prompt_tokens", "agent_ttft_s", "agent_ttft_warm_s"] \
     + ["prefill_depth_tps", "prefill_depth_ttft_s", "prefill_depth_tokens", "prefill_depth_new"] \
     + [f"longctx_{v}_pct" for v in LONGCTX_SLOTS.values()] + ["longctx_avg_pct", "longctx_kv_ok", "longctx_note"]
@@ -73,7 +79,8 @@ FIELDS = ["timestamp", "model", "status", "error", "params_b", "active_b", "arch
           "ram_total_gb", "ram_used_gb", "ram_pct", "ram_idle_gb", "ram_delta_gb", "ram_proc_gb", "ram_spill_gb", "ram_overhead_gb",
           "energy_wh", "j_per_token", "cost_1m_peak", "cost_1m_off", "cost_1kq_peak", "cost_1kq_off",
           "tps_per_watt", "goldilocks", "score_chat", "score_agent", "vram_fit", "score_sweet", "eligible"] + EVAL_FIELDS \
-    + LAUNCH_FIELDS + GGUF_FIELDS + CTX_FIELDS + BUDGET_FIELDS + TIMING_FIELDS + AGENT_FIELDS
+    + LAUNCH_FIELDS + GGUF_FIELDS + CTX_FIELDS + BUDGET_FIELDS + TIMING_FIELDS + AGENT_FIELDS \
+    + ["prefill_90k_tps"]
 
 
 def blank(name):
@@ -263,10 +270,18 @@ def agent_tolerance(best, cfg):
 
 
 # Typical bits per weight by quant name, for the no-eval proxy when the GGUF header could not be read.
-_QUANT_BPW = {"IQ1_S": 1.6, "IQ1_M": 1.8, "IQ2_XXS": 2.1, "IQ2_XS": 2.3, "IQ2_S": 2.5, "IQ2_M": 2.7, "Q2_K": 2.9,
-              "IQ3_XXS": 3.1, "IQ3_XS": 3.3, "IQ3_S": 3.4, "IQ3_M": 3.7, "Q3_K_S": 3.5, "Q3_K_M": 3.9, "Q3_K_L": 4.2,
-              "IQ4_XS": 4.3, "IQ4_NL": 4.5, "Q4_0": 4.5, "Q4_1": 5.0, "Q4_K_S": 4.6, "Q4_K_M": 4.9, "Q4_K_XL": 5.0,
-              "Q5_0": 5.5, "Q5_K_S": 5.5, "Q5_K_M": 5.7, "Q6_K": 6.6, "Q8_0": 8.5, "BF16": 16, "F16": 16, "F32": 32}
+_QUANT_BPW = {"IQ1_S": 1.6, "IQ1_M": 1.8, "IQ1": 1.7, "TQ1_0": 1.7, "TQ2_0": 2.1,
+              "IQ2_XXS": 2.1, "IQ2_XS": 2.3, "IQ2_S": 2.5, "IQ2_M": 2.7, "IQ2": 2.4, "Q2_K": 2.9,
+              "IQ3_XXS": 3.1, "IQ3_XS": 3.3, "IQ3_S": 3.4, "IQ3_M": 3.7, "IQ3": 3.4,
+              "Q3_K_S": 3.5, "Q3_K_M": 3.9, "Q3_K_L": 4.2,
+              "IQ4_XS": 4.3, "IQ4_NL": 4.5, "IQ4": 4.4, "Q4_0": 4.5, "Q4_1": 5.0,
+              "Q4_K_S": 4.6, "Q4_K_M": 4.9, "Q4_K_XL": 5.0,
+              "Q5_0": 5.5, "Q5_K_S": 5.5, "Q5_K_M": 5.7, "Q6_K": 6.6, "Q8_0": 8.5,
+              "MXFP4": 4.25, "NVFP4": 4.5, "FP4": 4.5, "MXFP6": 6.25,
+              "FP8": 8.0, "FP8_E4M3": 8.0, "FP8_E4M3FN": 8.0, "FP8_E5M2": 8.0, "MXFP8": 8.25,
+              "INT4": 4.5, "INT8": 8.5, "W4A16": 4.5, "W4A8": 4.5, "W8A8": 8.0, "W8A16": 8.0,
+              "AWQ": 4.3, "GPTQ": 4.3, "EXL2": 4.5, "EXL3": 4.5,
+              "BF16": 16, "F16": 16, "FP16": 16, "F32": 32, "FP32": 32}
 
 
 def proxy_quality(r):
@@ -284,13 +299,23 @@ def proxy_quality(r):
 
 def best_prefill(r):
     """The longest-prompt prefill speed measured (what an agent's 10-60k prompts see), else the short test."""
-    for v in reversed(list(PREFILL_SLOTS.values())):
+    for v in reversed(_ORIG_PREFILL_SLOTS):
         if r.get(f"prefill_{v}_tps"):
             return r[f"prefill_{v}_tps"]
     return r.get("prefill_tps")
 
 
-DEPTH_REF_TOKENS = 20000     # the at-depth credit halves at 20000 / AGENT_TTFT_REF tok/s (same scale as the cold TTFT)
+def _longest_prefill_failed(r, failed):
+    """v2.4.4: did a prefill length LONGER than the one best_prefill() would use fail? Then the shorter (faster) length
+    must not stand in for it: the prompt part counts 0."""
+    lost = [i for i, v in enumerate(_ORIG_PREFILL_SLOTS) if f"prefill_{v}" in failed]
+    if not lost:
+        return False
+    got = [i for i, v in enumerate(_ORIG_PREFILL_SLOTS) if r.get(f"prefill_{v}_tps")]
+    return not got or max(lost) > max(got)
+
+
+DEPTH_REF_TOKENS = 20000    # the at-depth credit halves at 20000 / AGENT_TTFT_REF tok/s (same scale as the cold TTFT)
 
 
 def depth_ref_tps(cfg):
@@ -304,7 +329,7 @@ def depth_slot(r):
     n = r.get("prefill_depth_tokens")
     if not n or not r.get("prefill_depth_tps"):
         return None
-    return min(PREFILL_SLOTS, key=lambda s: abs(math.log(n / s)))
+    return min(_ORIG_PREFILL_TOKENS, key=lambda s: abs(math.log(n / s)))
 
 
 def reference_depth(rows):
@@ -321,16 +346,26 @@ def speed_factor(r, cfg, use_depth=True):
                                turn) + cold agent-prompt TTFT 0.4, whichever exist; else the longest prefill test
       seconds per eval question 0.3
       generation tokens/s 0.2
-    Missing parts are left out and the rest re-weighted. use_depth=False: the model's depth differs from the run's
-    reference depth, so its prefill-at-depth is left out (only the cold TTFT counts)."""
+    Parts switched off for the run (or that the model's context does not fit) are left out and the rest re-weighted.
+    v2.4.4: a test the model was due to run but that FAILED (r["speed_failed"]: an error, a timeout, no prompt-cache
+    reuse) counts 0 for its part, so a test that timed out never scores better than one that finished.
+    use_depth=False: the model's depth differs from the run's reference depth, so its prefill-at-depth is left out
+    (only the cold TTFT counts)."""
+    failed = set(r.get("speed_failed") or ())
     pp = []
     if use_depth and r.get("prefill_depth_tps"):
         pp.append((0.6, 1 / (1 + depth_ref_tps(cfg) / r["prefill_depth_tps"])))
+    elif "prefill_depth" in failed:
+        pp.append((0.6, 0.0))
     if r.get("agent_ttft_s") is not None:
         pp.append((0.4, 1 / (1 + r["agent_ttft_s"] / cfg.agent_ttft_ref)))
+    elif "agent_ttft" in failed:
+        pp.append((0.4, 0.0))
     parts = []
     if pp:
         parts.append((0.5, sum(w * v for w, v in pp) / sum(w for w, _ in pp)))
+    elif _longest_prefill_failed(r, failed):
+        parts.append((0.5, 0.0))
     elif best_prefill(r):
         parts.append((0.5, min(1.0, math.log(max(1.0, best_prefill(r))) / math.log(cfg.agent_prefill_ref))))
     if r.get("eval_avg_sec") is not None:
@@ -497,10 +532,23 @@ def _fill_agent_scores_core(results, cfg):
         r.pop("_se", None)
 
 
+def _top_level_note(text):
+    """Return the suffix after the first '; ' outside parentheses, or None."""
+    depth = 0
+    for i, ch in enumerate(text):
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth = max(0, depth - 1)
+        elif depth == 0 and text[i:i + 2] == "; ":
+            return text[i + 2:]
+    return None
+
+
 def agent_notes(results):
     """Run-level notes about the Agent score worth printing once (e.g. long-ctx left out of the composite)."""
     texts = {r.get("agent_basis") for r in results if r.get("agent_basis")}
-    return sorted(t.split("; ", 1)[1] for t in texts if "; " in t)
+    return sorted(n for t in texts if (n := _top_level_note(t)))
 
 
 def vram_fit(pct, cfg):
@@ -600,8 +648,93 @@ def _fill_budget(results, cfg):
             r["eligible"] = False
 
 
-def finalize(results, cfg):
-    """Derive params/quant/VRAM%/efficiency, the ranking scores and the budget checks."""
+def _miss_basis(r, cfg, all_rows, pool):
+    """The long-ctx lengths (labels) this model's composite uses, as agent.basis() decides them for the run."""
+    from . import agent
+    if getattr(cfg, "agent_longctx_basis", "common") == "common":
+        lengths, _ = agent.common_lengths(pool)
+    else:
+        lengths = agent.basis_labels(cfg, all_rows)
+    return agent.row_lengths(r, lengths)
+
+
+def one_miss_cost(results, cfg):
+    """{model: (Agent points one more missed long-context retrieval would cost, dropped)} for every ranked model whose
+    composite has a long-ctx part. Display only (review F5): the run's own scoring is re-run on a COPY of the rows with
+    one retrieval fewer at the model's strongest basis length (most hits; ties: the longer), so the figure follows the
+    run's settings (trials x keys, weights, tie zone, span, speed weight). `dropped` = that miss would take the model's
+    Agent score away (it falls below AGENT_CTX_PASS_PCT); the cost is then not a tie distance."""
+    import copy
+    ok = [r for r in results if r.get("status") == "ok"]
+    pool = [r for r in ok if r.get("score_agent") is not None and r.get("rank_state") == "ranked"]
+    out = {}
+    for r in pool:
+        if r.get("agent_longctx_pct") is None:            # no long-ctx part in this model's composite
+            continue
+        own = _miss_basis(r, cfg, ok, pool)
+        if not own:
+            continue
+        default_n = cfg.longctx_trials * cfg.longctx_keys
+        hits = {l: (r[f"longctx_{l}_pct"] * (r.get(f"longctx_{l}_n") or default_n) / 100,
+                    r.get(f"longctx_{l}_n") or default_n) for l in own}
+        label = max(own, key=lambda l: (round(hits[l][0]), own.index(l)))
+        h, n = hits[label]
+        if h < 1:
+            continue
+        rows = copy.deepcopy(results)
+        twin = next(x for x in rows if x.get("model") == r["model"])
+        twin[f"longctx_{label}_pct"] = 100.0 * (round(h) - 1) / n
+        finalize(rows, cfg, ties=False)
+        if twin.get("score_agent") is None:
+            out[r["model"]] = (None, True)
+        else:
+            out[r["model"]] = (max(0.0, r["score_agent"] - twin["score_agent"]), False)
+    return out
+
+
+def _fill_ties(results, cfg):
+    """Display only (review F5): agent_miss_cost per ranked model, and agent_tie_with = the next-lower ranked model when
+    the two Agent scores are closer than the larger of their two one-miss costs. Pairwise and NOT transitive: each
+    link joins two neighbours only, so models further apart than one miss are never linked through others in
+    between. Scores are never touched."""
+    for r in results:
+        r["agent_miss_cost"] = r["agent_tie_with"] = None
+    cost = one_miss_cost(results, cfg)
+    ranked = sorted((r for r in results if r.get("status") == "ok" and r.get("score_agent") is not None
+                     and r.get("rank_state") == "ranked"), key=lambda r: -r["score_agent"])
+    for r in ranked:
+        c, _dropped = cost.get(r["model"], (None, False))
+        r["agent_miss_cost"] = round(c, 2) if c is not None else None
+    for a, b in zip(ranked, ranked[1:]):
+        limit = max([c for c in (a["agent_miss_cost"], b["agent_miss_cost"]) if c is not None], default=None)
+        if limit is not None and a["score_agent"] - b["score_agent"] < limit:
+            a["agent_tie_with"] = b["model"]
+
+
+def tie_lines(results):
+    """Log lines naming each adjacent pair of Agent scores closer than one long-context miss (agent_tie_with)."""
+    ranked = sorted((r for r in results if r.get("score_agent") is not None and r.get("rank_state") == "ranked"),
+                    key=lambda r: -r["score_agent"])
+    costs = [r["agent_miss_cost"] for r in ranked if r.get("agent_miss_cost")]
+    if not costs:
+        return []
+    head = (f"Agent score ties: one more missed long-context retrieval costs a model {min(costs):.1f}-{max(costs):.1f} "
+            "points in this run")
+    pairs = [(i, a, ranked[i + 1]) for i, a in enumerate(ranked[:-1]) if a.get("agent_tie_with") == ranked[i + 1]["model"]]
+    if not pairs:
+        return [head + "; no two neighbours are that close."]
+    lines = [head + ". Neighbours closer than that are within the noise of the long-context test (pairwise, not "
+             "transitive; scores unchanged):"]
+    for i, a, b in pairs:
+        lim = max(c for c in (a.get("agent_miss_cost"), b.get("agent_miss_cost")) if c is not None)
+        lines.append(f"  #{i + 1} \u2248 #{i + 2}  {a['model']} {a['score_agent']:.2f} vs {b['model']} "
+                     f"{b['score_agent']:.2f}  (gap {a['score_agent'] - b['score_agent']:.2f} < {lim:.2f})")
+    return lines
+
+
+def finalize(results, cfg, ties=True):
+    """Derive params/quant/VRAM%/efficiency, the ranking scores and the budget checks. ties=True also marks the Agent
+    score's adjacent ties (display only; _fill_ties runs finalize on copies with ties=False)."""
     from .modelinfo import max_ctx_at
     # Typical server RAM of models launched fully on the GPU (CUDA context, pinned buffers, leftover mapped pages)
     ov = [r["ram_proc_gb"] for r in results if r["status"] == "ok" and r["offload"] == "none"
@@ -627,4 +760,6 @@ def finalize(results, cfg):
     _fill_budget(results, cfg)               # before the Agent score: the bar is the best ELIGIBLE model
     _fill_agent_scores(results, cfg)
     _fill_sweet(results, cfg)
+    if ties:
+        _fill_ties(results, cfg)
     return results

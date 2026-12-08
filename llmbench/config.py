@@ -149,7 +149,7 @@ def _env_ints(name, default=()):
 
 
 # Fixed result columns for the prompt-length tests (CSV needs a stable header). Lengths in .env are snapped to these.
-PREFILL_SLOTS = {8192: "8k", 16384: "16k", 32768: "32k", 65536: "64k", 131072: "128k"}
+PREFILL_SLOTS = {8192: "8k", 16384: "16k", 32768: "32k", 65536: "64k", 92160: "90k", 131072: "128k"}
 LONGCTX_SLOTS = {32768: "32k", 65536: "64k", 92160: "90k", 131072: "128k"}
 
 
@@ -384,8 +384,13 @@ class Config:
     tech_prompt: str
     logic_prompt: str
     backend: str = "llama-swap"       # set at run time: "llama-swap" or "strata"
-    strata_model_id: str | None = None      # id reported by Strata's /v1/models
-    strata_ctx_detected: int | None = None  # context size read from Strata's API
+    server_name: str | None = None              # SERVER_NAME: display name for the main server
+    server_name_detected: str | None = None     # engine name inferred from the main server's headers / API
+    secondary_name: str | None = None           # SECONDARY_NAME: display name for the secondary server
+    secondary_name_detected: str | None = None  # engine name inferred from the secondary server's headers / API
+    strata_model_id: str | None = None      # first id reported by the secondary server's /v1/models
+    strata_models_meta: dict | None = None  # {model_id: {quant, ctx}} parsed from /v1/models entries (main or secondary)
+    strata_ctx_detected: int | None = None  # context size read from the secondary server's API
     strata_details: list | None = None      # [[endpoint, [[key, value], ...]], ...] for the dashboard
     # --- model selection ---
     include_models: tuple = ()              # empty = all models
@@ -434,6 +439,7 @@ class Config:
     eval_concurrency: int = 1               # EVAL_CONCURRENCY: simultaneous requests per dataset (1 = sequential)
     eval_http_backend: str = "auto"         # EVAL_HTTP_BACKEND: auto | aiohttp | threads
     eval_sandbox_workers: int = 0           # EVAL_SANDBOX_WORKERS: parallel code executions (0 = auto)
+    eval_code_sandbox_allow_network: bool = False   # EVAL_CODE_SANDBOX_ALLOW_NETWORK: subprocess sandbox without unshare -rn
     json_enabled: bool = True               # JSON: write benchmark_<stamp>.json and results.json
     # --- v2.1: streamed evaluations ---
     eval_log_interval: float = 300.0        # EVAL_LOG_INTERVAL: seconds between progress lines when output is a log/pipe (0 = off)
@@ -442,6 +448,8 @@ class Config:
     eval_think_budget_pct: float = 25.0     # EVAL_THINK_BUDGET_PCT: the share of the model's context that "auto" gives to thinking
     eval_think_budget_min: int = THINK_AUTO_FLOOR           # EVAL_THINK_BUDGET_MIN: floor of "auto", in tokens
     eval_think_budget_max_pct: float = THINK_AUTO_MAX_PCT   # EVAL_THINK_BUDGET_MAX_PCT: ceiling of "auto", as a share of the context
+    no_think_budget: int = 1024             # NO_THINK_BUDGET: max thinking tokens on a No-Thinking retry (0 = unlimited)
+    no_think_max_tokens: int = 8192         # NO_THINK_MAX_TOKENS: max reply tokens on a No-Thinking retry (0 = attempt 1 limit)
     eval_loop_abort: bool = True            # EVAL_LOOP_ABORT: stop a reply that falls into a repetition loop
     eval_salvage: bool = True               # EVAL_SALVAGE: grade the visible answer of a stopped reply if it has one
     # --- v2.2: what decides VRAM, deployed context, decisive evals, budgets ---
@@ -784,6 +792,8 @@ def load_config() -> Config:
         currency=_env("CURRENCY_SYMBOL", "$"),
         hw_cpu=_env("HW_CPU"), hw_ram=_env("HW_RAM"), hw_gpu=_env("HW_GPU"),
         strata_url=(_env("SECONDARY_URL") or "").rstrip("/") or None,
+        server_name=(_env("SERVER_NAME") or "").strip() or None,
+        secondary_name=(_env("SECONDARY_NAME") or "").strip() or None,
         strata_api_key=_env("SECONDARY_API_KEY"),
         strata_model=_env("SECONDARY_MODEL"),
         strata_params_b=_env("SECONDARY_PARAMS_B", None, float),
@@ -836,6 +846,7 @@ def load_config() -> Config:
         eval_concurrency=max(1, _env("EVAL_CONCURRENCY", 1, int)),
         eval_http_backend=http_backend,
         eval_sandbox_workers=max(0, _env("EVAL_SANDBOX_WORKERS", 0, int)),
+        eval_code_sandbox_allow_network=_env("EVAL_CODE_SANDBOX_ALLOW_NETWORK", False, bool),
         json_enabled=_env("JSON", True, bool),
         eval_log_interval=_env("EVAL_LOG_INTERVAL", 300.0, float),
         eval_stream=_env("EVAL_STREAM", True, bool),
@@ -843,6 +854,8 @@ def load_config() -> Config:
         eval_think_budget_pct=think_pct,
         eval_think_budget_min=think_min,
         eval_think_budget_max_pct=think_max_pct,
+        no_think_budget=max(0, _env("NO_THINK_BUDGET", 1024, int)),
+        no_think_max_tokens=max(0, _env("NO_THINK_MAX_TOKENS", 8192, int)),
         eval_loop_abort=_env("EVAL_LOOP_ABORT", True, bool),
         eval_salvage=_env("EVAL_SALVAGE", True, bool),
         gguf_inspect=_env("GGUF_INSPECT", True, bool),
@@ -946,3 +959,22 @@ def temperature_label(cfg):
         return "each model's own sampling (EVAL_TEMPERATURE=server)"
     base = f"temperature {cfg.eval_temperature:g}"
     return base + (f"; own sampling for models matching {cfg.eval_server_sampling!r}" if cfg.eval_server_sampling else "")
+
+
+def primary_label(cfg):
+    """Display name for the main server (SERVER_NAME, else auto-detected, else 'llama.cpp via llama-swap')."""
+    return (getattr(cfg, "server_name", None)
+            or getattr(cfg, "server_name_detected", None)
+            or "llama.cpp via llama-swap")
+
+
+def secondary_label(cfg):
+    """Display name for the secondary server (SECONDARY_NAME, else auto-detected, else 'Secondary')."""
+    return (getattr(cfg, "secondary_name", None)
+            or getattr(cfg, "secondary_name_detected", None)
+            or "Secondary")
+
+
+def backend_label(cfg):
+    """Human-readable engine label for dashboard headers, logs and results.json."""
+    return secondary_label(cfg) if getattr(cfg, "backend", None) == "strata" else primary_label(cfg)

@@ -201,6 +201,149 @@ def strata_details(found: dict) -> list:
     return out
 
 
+_KNOWN_ENGINES = {
+    "basalt": "Basalt", "strata": "Strata", "vllm": "vLLM", "sglang": "SGLang",
+    "ollama": "Ollama", "unsloth": "Unsloth", "lmstudio": "LM Studio", "lm-studio": "LM Studio",
+    "llamacpp": "llama.cpp", "llama.cpp": "llama.cpp", "llama-server": "llama.cpp",
+    "llama-swap": "llama-swap", "mlx": "MLX", "mlx-lm": "MLX", "mlx_lm": "MLX",
+    "tabby": "TabbyAPI", "tabbyapi": "TabbyAPI", "exllamav2": "ExLlamaV2", "exllamav3": "ExLlamaV3",
+    "tgi": "TGI", "koboldcpp": "KoboldCpp", "aphrodite": "Aphrodite",
+    "tensorrt-llm": "TensorRT-LLM", "trt-llm": "TensorRT-LLM",
+    "ik_llama": "ik_llama.cpp", "ik_llama.cpp": "ik_llama.cpp", "localai": "LocalAI", "jan": "Jan",
+}
+_GENERIC_SERVERS = {
+    "uvicorn", "gunicorn", "nginx", "apache", "caddy", "envoy", "haproxy", "cloudflare",
+    "aiohttp", "werkzeug", "fastapi", "starlette", "hyper", "actix", "axum", "warp",
+    "basehttp", "simplehttp", "wsgiref", "tornado", "waitress", "cherrypy", "sanic", "quart",
+    "jetty", "kestrel", "undertow",
+    "python", "go", "node", "express", "openresty", "traefik", "openai", "user",
+    "system", "local", "organization-owner", "unknown", "none", "server", "api", "http",
+}
+_GENERIC_FORMATS = {"gguf", "safetensors", "pytorch", "pt", "bin", "model", "llm", "onnx", "auto", "unknown", "none"}
+
+
+def _clean_engine_name(raw) -> str | None:
+    if not isinstance(raw, str):
+        return None
+    s = raw.strip()
+    if not s or len(s) > 48 or "://" in s or "\n" in s:
+        return None
+    token = re.split(r"[/\s]+(?=v?\d)", s, maxsplit=1)[0].strip()
+    token = token.split("/", 1)[0].strip()
+    if not token or len(token) > 32:
+        return None
+    low = token.lower()
+    if low in _KNOWN_ENGINES:
+        return _KNOWN_ENGINES[low]
+    if low in _GENERIC_SERVERS:
+        return None
+    return token
+
+
+def detect_secondary_name(headers=None, models_data=None, found=None) -> str | None:
+    """Best-effort engine name from HTTP headers, /v1/models entries, or probed info endpoints.
+    A known inference engine name from any source beats an unrecognised HTTP Server token."""
+    candidates = []
+    if headers:
+        for h in ("X-Engine", "X-Server", "Server", "X-Powered-By"):
+            name = _clean_engine_name(headers.get(h))
+            if name:
+                candidates.append(name)
+    for entry in models_data or ():
+        if not isinstance(entry, dict):
+            continue
+        for k in ("engine", "backend", "server", "owned_by"):
+            name = _clean_engine_name(entry.get(k))
+            if name:
+                candidates.append(name)
+    for path, data in (found or {}).items():
+        if not isinstance(data, dict) or "_status" in data:
+            continue
+        if not _STRATA_INFO.search(path):
+            continue
+        for k in ("engine", "server", "backend", "service", "app", "product", "name"):
+            name = _clean_engine_name(data.get(k))
+            if name:
+                candidates.append(name)
+    known = set(_KNOWN_ENGINES.values())
+    for c in candidates:
+        if c in known:
+            return c
+    return candidates[0] if candidates else None
+
+
+def _parse_param_count(val) -> float | None:
+    """Convert a parameter count (raw int like 35e9, float billions like 35.0, or '35B') to billions."""
+    from .scoring import parse_params
+    if isinstance(val, bool) or val is None:
+        return None
+    if isinstance(val, (int, float)):
+        if val <= 0:
+            return None
+        return round(val / 1e9, 1) if val >= 1e6 else round(float(val), 1)
+    if isinstance(val, str):
+        p = parse_params(val)
+        if p is not None:
+            return p
+        try:
+            n = float(val.strip())
+            return round(n / 1e9, 1) if n >= 1e6 else (round(n, 1) if n > 0 else None)
+        except ValueError:
+            return None
+    return None
+
+
+def extract_model_meta(entry) -> dict:
+    """Pull optional quantisation, context length, parameter counts and size from a /v1/models or /props dict."""
+    if not isinstance(entry, dict):
+        return {}
+    from .scoring import parse_quant
+    out = {}
+    containers = [entry] + [entry[k] for k in ("details", "meta", "metadata") if isinstance(entry.get(k), dict)]
+    for box in containers:
+        if "quant" not in out:
+            for k in ("quantization", "quantization_level", "quant", "dtype", "precision", "weight_dtype", "format"):
+                val = box.get(k)
+                if isinstance(val, str) and val.strip():
+                    q = parse_quant(val)
+                    if q != "unknown":
+                        out["quant"] = q
+                        break
+                    tok = val.strip()
+                    if 2 <= len(tok) <= 20 and re.fullmatch(r"[A-Za-z0-9_.-]+", tok) and tok.lower() not in _GENERIC_FORMATS:
+                        out["quant"] = tok.upper()
+                        break
+        if "ctx" not in out:
+            for k in ("max_model_len", "context_length", "n_ctx", "ctx_size", "max_context_length", "context_window"):
+                val = box.get(k)
+                if isinstance(val, (int, float)) and not isinstance(val, bool) and 512 <= val <= 4_194_304:
+                    out["ctx"] = int(val)
+                    break
+        if "n_ctx_train" not in out:
+            val = box.get("n_ctx_train")
+            if isinstance(val, (int, float)) and not isinstance(val, bool) and 512 <= val <= 16_777_216:
+                out["n_ctx_train"] = int(val)
+        if "params_b" not in out:
+            for k in ("n_params", "total_params", "num_parameters", "params", "parameter_size", "params_b"):
+                p = _parse_param_count(box.get(k))
+                if p:
+                    out["params_b"] = p
+                    break
+        if "active_b" not in out:
+            for k in ("n_params_active", "active_params", "active_b"):
+                p = _parse_param_count(box.get(k))
+                if p:
+                    out["active_b"] = p
+                    break
+        if "file_bytes" not in out:
+            for k in ("size", "file_size", "file_bytes"):
+                val = box.get(k)
+                if isinstance(val, (int, float)) and not isinstance(val, bool) and val >= 100_000_000:
+                    out["file_bytes"] = int(val)
+                    break
+    return out
+
+
 def ctx_from_details(details):
     """Context size (tokens) from Strata's info endpoints, if a plausible field is present."""
     pat = re.compile(r"(?:^|\.)(?:n_ctx|ctx_size|ctx|context_size|context_length|context_tokens|context|max_context)$", re.I)
@@ -281,12 +424,19 @@ def running_cmd(cfg, session, model):
 
 def get_ctx(cfg, session, model, props=None):
     """Active context size (tokens) of the loaded model. Primary: llama-server's /props, reached
-    through llama-swap's /upstream/<model>/ route. Fallback: a -c/--ctx-size flag in /running (if shown)."""
-    if cfg.backend == "strata" and (cfg.strata_ctx or cfg.strata_ctx_detected):
-        return cfg.strata_ctx or cfg.strata_ctx_detected
+    through llama-swap's /upstream/<model>/ route, or /v1/models metadata (e.g. meta.n_ctx).
+    Fallback: a -c/--ctx-size flag in /running (if shown)."""
+    meta_ctx = ((getattr(cfg, "strata_models_meta", None) or {}).get(model) or {}).get("ctx")
+    if cfg.backend == "strata":
+        if cfg.strata_ctx or meta_ctx or cfg.strata_ctx_detected:
+            return cfg.strata_ctx or meta_ctx or cfg.strata_ctx_detected
     n = props_ctx(props if props is not None else get_props(cfg, session, model))
-    if n or cfg.backend == "strata":       # Strata: works if it is a llama-server; otherwise set SECONDARY_CTX
+    if n:
         return n
+    if cfg.backend == "strata":       # secondary: works if it is a llama-server; otherwise set SECONDARY_CTX
+        return None
+    if meta_ctx:
+        return meta_ctx
     from .telemetry.host import parse_launch_args
     argv = running_cmd(cfg, session, model)
     return parse_launch_args(argv)["ctx"] if argv else None
@@ -300,41 +450,66 @@ def make_session(cfg, backend):
 
 
 def detect_backend(cfg):
-    """Use llama-swap if it answers; otherwise fall back to a single Strata endpoint (if SECONDARY_URL is set).
-    Returns (session, model_ids) and sets cfg.backend / cfg.base_url."""
+    """Use the main server if it answers; otherwise fall back to SECONDARY_URL (if set).
+    Returns (session, model_ids) and sets cfg.backend / cfg.base_url and any auto-detected engine name."""
     session, why = make_session(cfg, "llama-swap"), ""
     try:
         r = session.get(cfg.models_url, timeout=5)
         r.raise_for_status()
-        ids = select_models(cfg, [m["id"] for m in r.json().get("data", [])])
+        data = r.json().get("data", [])
+        raw_ids, meta = [], {}
+        for entry in data:
+            if isinstance(entry, dict) and entry.get("id"):
+                mid = entry["id"]
+                raw_ids.append(mid)
+                m = extract_model_meta(entry)
+                if m:
+                    meta[mid] = m
+        ids = select_models(cfg, raw_ids)
         if ids:
+            cfg.strata_models_meta = meta or None
+            if not getattr(cfg, "server_name", None):
+                cfg.server_name_detected = detect_secondary_name(headers=r.headers, models_data=data)
             return session, ids
         why = "no model is left after MODEL_FILTER / INCLUDE_MODELS / EXCLUDE_MODELS, or the server lists none"
     except (requests.RequestException, ValueError, KeyError) as e:
         why = e.__class__.__name__
     if not cfg.strata_url:
-        sys.exit(f"[error] llama-swap at {cfg.base_url} is unavailable ({why}). "
-                 "Set SECONDARY_URL in .env to fall back to a single Strata endpoint.")
+        sys.exit(f"[error] Main server at {cfg.base_url} is unavailable ({why}). "
+                 "Set SECONDARY_URL in .env to fall back to a secondary server.")
 
-    print(f"[info] llama-swap unavailable ({why}); falling back to Strata at {cfg.strata_url}")
+    from .config import secondary_label
     cfg.backend, cfg.base_url = "strata", cfg.strata_url
     session = make_session(cfg, "strata")
-    reachable, name = False, cfg.strata_model
+    reachable, ids, meta, headers, data = False, [], {}, {}, []
     for path in ("/health", "/v1/models"):
         try:
             r = session.get(cfg.strata_url + path, timeout=5)
             reachable = True
+            headers.update({k: v for k, v in r.headers.items() if k not in headers})
             if path == "/v1/models" and r.ok:
                 data = r.json().get("data") or []
-                cfg.strata_model_id = data[0].get("id") if data and isinstance(data[0], dict) else None
-                name = name or cfg.strata_model_id
+                for entry in data:
+                    if isinstance(entry, dict) and entry.get("id"):
+                        mid = entry["id"]
+                        ids.append(mid)
+                        m = extract_model_meta(entry)
+                        if m:
+                            meta[mid] = m
+                cfg.strata_model_id = ids[0] if ids else None
         except (requests.RequestException, ValueError):
             pass
     if not reachable:
-        sys.exit(f"[error] Strata at {cfg.strata_url} is not reachable either.")
-    chosen = select_models(cfg, [name or "strata"])
+        sys.exit(f"[error] {secondary_label(cfg)} at {cfg.strata_url} is not reachable either.")
+    cfg.strata_models_meta = meta or None
+    if not cfg.secondary_name:
+        cfg.secondary_name_detected = detect_secondary_name(headers=headers, models_data=data)
+    label = secondary_label(cfg)
+    print(f"[info] llama-swap unavailable ({why}); falling back to {label} at {cfg.strata_url}")
+    candidates = [cfg.strata_model] if cfg.strata_model else (ids or ["strata"])
+    chosen = select_models(cfg, candidates)
     if not chosen:
-        sys.exit("[error] The Strata model is excluded by INCLUDE_MODELS / EXCLUDE_MODELS / MODEL_FILTER.")
+        sys.exit(f"[error] No {label} model matched INCLUDE_MODELS / EXCLUDE_MODELS / MODEL_FILTER.")
     return session, chosen
 
 
@@ -370,18 +545,25 @@ def select_models(cfg, ids):
 
 
 def list_models(cfg):
-    """--list-models: print what GET /v1/models returns (llama-swap, else Strata) and which are selected."""
+    """--list-models: print what GET /v1/models returns (llama-swap, else secondary) and which are selected."""
+    from .config import primary_label, secondary_label
     attempts = [("llama-swap", cfg.base_url)]
     if cfg.strata_url and cfg.strata_url != cfg.base_url:
-        attempts.append(("Strata", cfg.strata_url))
+        attempts.append(("strata", cfg.strata_url))
     ids, errors = None, []
     for backend, base in attempts:
-        session = make_session(cfg, "strata" if backend == "Strata" else "llama-swap")
+        session = make_session(cfg, "strata" if backend == "strata" else "llama-swap")
         try:
             r = session.get(f"{base}/v1/models", timeout=10)
             r.raise_for_status()
-            ids = [m["id"] for m in r.json().get("data", []) if isinstance(m, dict) and "id" in m]
-            print(f"Models at {base}/v1/models ({backend}):\n")
+            data = r.json().get("data", [])
+            ids = [m["id"] for m in data if isinstance(m, dict) and "id" in m]
+            if backend == "strata" and not cfg.secondary_name:
+                cfg.secondary_name_detected = detect_secondary_name(headers=r.headers, models_data=data)
+            elif backend != "strata" and not getattr(cfg, "server_name", None):
+                cfg.server_name_detected = detect_secondary_name(headers=r.headers, models_data=data)
+            label = secondary_label(cfg) if backend == "strata" else (cfg.server_name or cfg.server_name_detected or "Main server")
+            print(f"Models at {base}/v1/models ({label}):\n")
             break
         except (requests.RequestException, ValueError, KeyError, TypeError) as e:
             errors.append(f"{base}/v1/models: {e.__class__.__name__}: {e}")

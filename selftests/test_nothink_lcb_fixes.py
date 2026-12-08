@@ -224,8 +224,8 @@ def test_per_dataset_grader_version():
     # is now a grading-key change, re-graded locally (selftests/test_grading_key.py)
     assert GRADER_VERSION == "2.1.0"
     assert grader_version("mmlu_pro") == "2.1.0"
-    assert grader_version("humaneval") == "2.1.0"
-    assert grader_version("mbpp") == "2.1.0"
+    assert grader_version("humaneval") == "2.1.1"
+    assert grader_version("mbpp") == "2.1.1"
     assert grader_version("toolcall") == "2.1.0"
     assert grader_version("livecodebench") == "2.1.2"
 

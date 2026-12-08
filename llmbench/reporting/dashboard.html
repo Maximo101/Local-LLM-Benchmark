@@ -509,7 +509,7 @@ function renderCharts(OKR){
       options:{indexAxis:'y', plugins:{legend:{display:true}}, scales:{x:{type:'logarithmic', min:1, title:axTitle('tokens/sec (log scale)')}, y:{ticks:yTicks}}}});
   }
 
-  const PFCOL = ['#58a6ff','#3fb950','#d29922','#f0883e','#db61a2','#8b949e'];
+  const PFCOL = ['#58a6ff','#3fb950','#d29922','#f0883e','#db61a2','#a371f7','#8b949e'];
   const pl = OKR.filter(m=>PFL.some(l=>m['prefill_'+l+'_tps']!=null)).sort((a,b)=>(bestPf(b)||0)-(bestPf(a)||0));
   if (PFL.length && box('pctx', pl, Math.max(380, pl.length*(PFL.length*12+16)+100))){
     const sets = [{label:'~'+Math.round((ALLOK.find(m=>m.prefill_tokens)?.prefill_tokens||1400)/100)/10+'k (short test)', k:'prefill_tps'}]
@@ -620,6 +620,14 @@ const lbMark = {id:'lbMark', afterDatasetsDraw(chart){
     c.fillStyle = hl ? HLRED() : TH.text; c.font = (hl?'700 ':'600 ')+(bar.width < 26 ? 10 : 12)+'px sans-serif'; c.textAlign = 'center'; c.textBaseline = 'bottom';
     c.fillText(v.toFixed(v%1 && bar.width >= 34 ? 1 : 0), bar.x, Math.min(bar.y, o!=null ? y.getPixelForValue(o) : bar.y) - 4);
   });
+  // review F5 (display only): '\u2248' between two neighbours whose Agent scores are closer than one long-context
+  // miss. Pairwise, not transitive: each mark joins exactly the two bars it sits between.
+  if (d.tie){
+    // one glyph in the gap between the two bars (no connecting line: marks must not read as a chain)
+    const bars = chart.getDatasetMeta(0).data, yy = chart.chartArea.top - 6;
+    c.fillStyle = TH.text; c.font = '700 16px sans-serif'; c.textAlign = 'center'; c.textBaseline = 'bottom';
+    d.tie.forEach((t,i) => { if (t && bars[i+1]) c.fillText('\u2248', (bars[i].x + bars[i+1].x)/2, yy); });
+  }
   c.restore();
 }};
 function renderLeaderboard(rows){
@@ -641,14 +649,22 @@ function renderLeaderboard(rows){
   if (!box('lb', items, window.innerWidth <= 900 ? 380 : 460)) return;
   $('b_lb').style.minWidth = (items.length*30 + 90) + 'px';          // a phone scrolls the chart sideways instead of squeezing the bars
   const colors = items.map(m => colorFor('SCORE', m[k], 'chart') || tpsColor(m.avg_tps));
+  // review F5: ties are on the Agent score, so they are drawn only when ranking by it; a mark needs both neighbours on
+  // screen (a filtered-out model in between breaks it)
+  const tie = mode==='score' && items.some(m => m.agent_tie_with!=null)
+    ? items.map((m,i) => i+1 < items.length && m.agent_tie_with === items[i+1].model) : null;
+  if (tie){ const costs = items.map(m => m.agent_miss_cost).filter(v => v!=null && v > 0);
+    $('lbsub').innerHTML += ` <span class="tipd" data-tip="${esc('Display only: the run is re-scored with one more missed long-context retrieval for each model; two neighbours whose Agent scores are closer than the larger of their two costs get \u2248 between them. Pairwise, not transitive: models further apart are never linked through others. No score is changed.')}">\u2248</span> between two neighbouring bars: closer than one long-context miss` + (costs.length ? ` (${Math.min(...costs).toFixed(1)}&ndash;${Math.max(...costs).toFixed(1)} points in this run)` : '') + '.'; }
   const short = s => s.length > 30 ? s.slice(0,29)+'\u2026' : s;
   mk('c_lb', {type:'bar', plugins:[lbMark],
-    data:{labels:items.map(m=>m.model), datasets:[{label:name, data:items.map(m=>m[k]), other:hasQ ? items.map(m=>m[ok]??null) : null,
+    data:{labels:items.map(m=>m.model), datasets:[{label:name, data:items.map(m=>m[k]), other:hasQ ? items.map(m=>m[ok]??null) : null, tie,
       backgroundColor:colors, borderColor:colors, borderWidth:1, borderRadius:3, maxBarThickness:64, categoryPercentage:.86, barPercentage:.92}]},
-    options:{layout:{padding:{top:18}}, plugins:{legend:{display:false}, tooltip:{callbacks:{
+    options:{layout:{padding:{top:tie ? 24 : 18}}, plugins:{legend:{display:false}, tooltip:{callbacks:{
         label:c => { const m = items[c.dataIndex]; return [`${name}: ${fmtN(m[k])}`].concat(hasQ && m[ok]!=null ? [`${oname}: ${fmtN(m[ok])}`] : [])
           .concat(m.agent_composite_pct!=null ? [`Composite: ${m.agent_composite_pct.toFixed(1)}%`] : []).concat(m.avg_tps!=null ? [`${m.avg_tps.toFixed(1)} tok/s`] : [])
-          .concat(m.eval_stage ? [`Funnel stage: ${m.eval_stage}`] : []); }}}},
+          .concat(m.eval_stage ? [`Funnel stage: ${m.eval_stage}`] : [])
+          .concat(tie && tie[c.dataIndex] ? [`\u2248 ${items[c.dataIndex+1].model} (one long-ctx miss = ${fmtN(m.agent_miss_cost)} pts)`] : [])
+          .concat(tie && c.dataIndex > 0 && tie[c.dataIndex-1] ? [`\u2248 ${items[c.dataIndex-1].model}`] : []); }}}},
       scales:{x:{grid:{display:false}, ticks:{autoSkip:false, maxRotation:60, minRotation:items.length > 6 ? 45 : 0, callback(v){ return short(this.getLabelForValue(v)); },
                  font:ctx=>({size:11, weight:isHlLabel(ctx.chart,ctx.index)?'700':'400'}), color:ctx=>isHlLabel(ctx.chart,ctx.index)?HLRED():TH.text}},
               y:{min:0, max:100, title:axTitle(name+' (0\u2013100)')}}}});
@@ -840,7 +856,7 @@ function agentWeights(){ return AGENT_BASIS ? esc(AGENT_BASIS) : 'evals 45% / to
 const COLINFO = {
  model:['Model','<b>Model</b><br>Name as served by llama-swap. Click a row to make it the baseline (other rows show % change).'],
  params_b:['Model','<b>Parameters</b><br>Total parameters in billions (GGUF header, else the file name). For a MoE this is all experts, not the active ones.'],
- quant:['Model','<b>Quantization</b><br>Weight format from the file name (e.g. Q4_K_M, IQ3_XXS). Lower bits = smaller and faster, but less accurate.'],
+ quant:['Model','<b>Quantization</b><br>Weight format from the model name or server metadata (e.g. Q4_K_M, IQ3_XXS, NVFP4, FP8). Lower bits = smaller and faster, but less accurate.'],
  arch:['Model','<b>Type</b><br>Dense or MoE, read from the GGUF header (expert count), not the name.'],
  attn_type:['Model','<b>Attention</b><br>Attention layout from the GGUF header: GQA, MLA, SWA (sliding window) or hybrid SSM. It decides how much KV cache each token costs.'],
  experts:['Model','<b>Experts</b><br>MoE experts used per token, of the total.'],
@@ -1311,7 +1327,7 @@ if (EV.length || LCL.length){
   $('evcharts').innerHTML = [...EVKINDS.map(([k,t])=>['ev'+k,t]), ...(LCL.length?[['evlong',`Long-context retrieval (${LC.keys} keys per prompt, KV &ge; ${esc(LC.kv_min)})`]]:[]), ['evspeed','Quality vs speed (top-right is best)'+FITNOTE]].map(chartCard).join('');
 }
 if (META.strata_details && META.strata_details.length)
-  $('sdetails').innerHTML = '<details class="card"><summary><b>Strata details</b> <span class="sub">(read from its API; click to expand)</span></summary>' +
+  $('sdetails').innerHTML = `<details class="card"><summary><b>${esc(META.backend)} details</b> <span class="sub">(read from its API; click to expand)</span></summary>` +
     META.strata_details.map(([p,rows])=>`<h3>${esc(p)}</h3><table class="qt">${rows.map(([k,v])=>`<tr><td style="text-align:left">${esc(k)}</td><td style="text-align:left">${esc(v)}</td></tr>`).join('')}</table>`).join('') + '</details>';
 if (!META.has_speed){      // evals-only run: no speed / hardware data to show
   $('speedtop').hidden = true; $('quantsec').hidden = true;
@@ -1366,7 +1382,7 @@ relScales(); buildViewbar(); buildFilters(); bindTable(); bindColPanel(); render
 
 $('meth').innerHTML = `<ul>
  ${!META.has_speed?'':`<li><b>Backend:</b> ${esc(META.backend)} (OpenAI-compatible <code>/v1/chat/completions</code>), non-streaming. The prompt cache is disabled for all speed tests.</li>
- <li><b>Per model:</b> ${META.backend==='Strata'?'single always-loaded model (no unload, load time or VRAM delta); idle power sampled with the model resident':'all models unloaded &rarr; idle baseline sampled &rarr; cold load (Load s)'} &rarr; Technical, Logic${META.prefill_words?` and prefill (~${META.prefill_words}-word, unique prompt)`:''} tests, median of ${META.runs} run(s).</li>
+ <li><b>Per model:</b> ${(META.is_secondary||META.backend==='Strata')?'secondary engine (no unload or cold-load delta); idle power sampled with the server resident':'all models unloaded &rarr; idle baseline sampled &rarr; cold load (Load s)'} &rarr; Technical, Logic${META.prefill_words?` and prefill (~${META.prefill_words}-word, unique prompt)`:''} tests, median of ${META.runs} run(s).</li>
  <li><b>Prompts:</b> Technical &mdash; &ldquo;${esc(META.prompts[0])}&rdquo;; Logic &mdash; &ldquo;${esc(META.prompts[1])}&rdquo;.</li>
  <li><b>Speed:</b> <code>timings.predicted_per_second</code>, falling back to completion_tokens / wall time. <b>TTFT</b> is approximated by <code>timings.prompt_ms</code>; <b>Prefill t/s</b> is <code>timings.prompt_per_second</code> on the long prompt (<b>Prefill tok</b> = its size).</li>
  <li><b>Ctx</b> is the context size the model was loaded with (read from llama-server <code>/props</code>). VRAM and prefill speed depend on it, so compare models with similar Ctx.</li>

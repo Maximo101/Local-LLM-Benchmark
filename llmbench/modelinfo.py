@@ -55,6 +55,27 @@ def _launch(cfg, session, host, model, strata):
     return None, "none"
 
 
+def infer_kv_unified(props, configured_ctx=None, argv_kv_unified=None, argv_parallel=None):
+    """Determine whether llama-server shares one KV pool across slots.
+    Prefers /props when total_slots > 1 and the configured context (-c) is known:
+      - n_ctx >= configured_ctx (within 5%): every slot sees the full context -> shared pool (True)
+      - n_ctx <= configured_ctx / total_slots (within 15%): pool is divided per slot -> split (False)
+    Falls back to launch argv only when /props cannot decide."""
+    props = props or {}
+    slots = props.get("total_slots")
+    p_ctx = props_ctx(props)
+    if slots and slots > 1 and p_ctx and configured_ctx:
+        if p_ctx >= configured_ctx * 0.95:
+            return True
+        if p_ctx <= (configured_ctx / slots) * 1.15:
+            return False
+    if argv_kv_unified is not None:
+        return argv_kv_unified
+    if argv_parallel not in (None, -1):
+        return False                    # explicit -np N without -kvu: every slot owns ctx / N
+    return None
+
+
 def _apply_launch(r, info):
     r["offload"] = offload_summary(info) or "none"
     r["kv_type"] = kv_label(info["ctk"], info["ctv"]) or "f16"        # llama.cpp's default when no flag is given
@@ -64,8 +85,6 @@ def _apply_launch(r, info):
     r["ubatch"] = info["ubatch"] or 512
     r["batch"] = info["batch"] or 2048
     r["parallel"] = info["parallel"]
-    # Shared KV pool across slots? Explicit flag wins; with -np left at auto, current llama.cpp enables it by default
-    # (older builds did not), so an unset flag stays None = unknown, and the eval runner then assumes a shared pool.
     r["kv_unified"] = info.get("kv_unified")
     if r["kv_unified"] is None and info.get("parallel") not in (None, -1):
         r["kv_unified"] = False         # explicit -np N without -kvu: every slot owns ctx / N
@@ -98,10 +117,46 @@ def _apply_gguf(cfg, r, g, kv):
         r["kv_approx"] = bool(g.get("kv_approx")) or not kv       # KV type unknown: f16 assumed
 
 
+def _apply_api_and_path_meta(r, path, *metas):
+    """Fill missing quant / params_b / active_b / n_ctx_train / file size from /v1/models, /props, and model_path."""
+    from .scoring import parse_active, parse_params, parse_quant
+    for meta in metas:
+        if not meta:
+            continue
+        if meta.get("quant") and (not r.get("quant") or r["quant"] == "unknown"):
+            r["quant"] = meta["quant"]
+        if meta.get("params_b") and not r.get("params_b"):
+            r["params_b"] = meta["params_b"]
+        if meta.get("active_b") and not r.get("active_b"):
+            r["active_b"] = meta["active_b"]
+            r["arch"] = r.get("arch") or "MoE"
+        if meta.get("n_ctx_train") and not r.get("n_ctx_train"):
+            r["n_ctx_train"] = meta["n_ctx_train"]
+        if meta.get("file_bytes") and not r.get("gguf_gb"):
+            r["gguf_gb"] = meta["file_bytes"] / GB
+    if path:
+        base = os.path.basename(path)
+        qp = parse_quant(base)
+        cur = r.get("quant")
+        if qp != "unknown" and (not cur or cur == "unknown" or qp.startswith(cur + "_")):
+            r["quant"] = qp
+        if not r.get("params_b"):
+            r["params_b"] = parse_params(base)
+        if not r.get("active_b"):
+            ab = parse_active(base)
+            if ab:
+                r["active_b"] = ab
+                r["arch"] = "MoE"
+
+
 def collect(cfg, session, host, model, r, strata, warned):
     """Fill r with launch flags, /props and GGUF facts. `warned` is a per-run dict so each warning prints once."""
+    from .client import extract_model_meta
     props = get_props(cfg, session, model)
-    r["ctx_size"] = props_ctx(props) or (cfg.strata_ctx or cfg.strata_ctx_detected if strata else None)
+    model_meta = (getattr(cfg, "strata_models_meta", None) or {}).get(model) or {}
+    props_meta = extract_model_meta(props)
+    meta_ctx = model_meta.get("ctx")
+    r["ctx_size"] = props_ctx(props) or (cfg.strata_ctx or meta_ctx or cfg.strata_ctx_detected if strata else meta_ctx)
     if props.get("build_info"):
         r["build_info"] = str(props["build_info"])[:80]     # v2.3.1: which llama.cpp build produced these speeds
     if props.get("total_slots"):
@@ -112,14 +167,16 @@ def collect(cfg, session, host, model, r, strata, warned):
         r["ctx_size"] = r["ctx_size"] or info["ctx"]
         if props.get("total_slots"):
             r["parallel"] = props["total_slots"]
+        r["kv_unified"] = infer_kv_unified(props, info.get("ctx"), info.get("kv_unified"), info.get("parallel"))
     elif not strata and not warned.get("launch"):
         warned["launch"] = True
         print("  [warn] launch flags not readable (no matching process in /proc, and /running shows no command): "
               "KV type, -fa, -ub/-b and CPU offload are blank. Run on the server host, as root, and check "
               "RAM_PROCESS_PATTERN with --check")
+    path = (info or {}).get("model_path") or props.get("model_path")
+    _apply_api_and_path_meta(r, path, model_meta, props_meta)
     if not cfg.gguf_inspect:
         return
-    path = (info or {}).get("model_path") or props.get("model_path")
     if not path:
         return
     real = find_readable(path, (info or {}).get("pid"), cfg.gguf_path_map, cfg.gguf_search_dirs)
@@ -130,6 +187,10 @@ def collect(cfg, session, host, model, r, strata, warned):
                   "Run as root (reads it through /proc/<pid>/root) or set GGUF_PATH_MAP=/container/path=/host/path")
         return
     r["_gguf_path"] = real                      # for the result-cache fingerprint (never exported)
+    from .evals.cache import file_identity
+    ident = file_identity(real)
+    if ident:
+        r["_gguf_identity"] = ident             # computed while /proc/<pid>/root is alive (eval phase runs after unload)
     try:
         if real not in _CACHE:
             _CACHE[real] = inspect(real)

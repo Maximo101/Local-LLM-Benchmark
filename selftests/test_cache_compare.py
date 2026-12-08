@@ -130,7 +130,7 @@ def two_runs(monkeypatch, tmp_path):
     b_rows[0]["model"] = "Qwen3.8-Next-Flash-Q4_K_M.gguf"          # the Strata model
     b_rows[1]["model"] = rows[0]["model"]                         # the same model tested on both backends
     expected = copy.deepcopy(a_rows + b_rows)                     # what ONE run with all six models would score
-    for r, src in zip(expected, ["llama-swap 09 Nov 00:45"] * 4 + ["Strata 10 Nov 09:00"] * 2):
+    for r, src in zip(expected, ["llama-swap 09 Nov 00:45"] * 4 + ["Secondary 10 Nov 09:00"] * 2):
         if r["model"] == rows[0]["model"]:
             r["model"] = f"{r['model']} [{src}]"
     a = _write_run(tmp_path, cfg, a_rows, "20261109_004502")
@@ -144,7 +144,7 @@ def test_compare_combines_runs_and_rescores_together(two_runs, capsys):
     cmp, cfg, a, b, expected = two_runs
     out, rows = cmp.compare_runs(load_config(), [str(a), str(b)])
     assert out.name.startswith("benchmark_compare_") and (out.parent.parent / "benchmark_compare.html").exists()
-    assert {r["source"] for r in rows} == {"llama-swap 09 Nov 00:45", "Strata 10 Nov 09:00"}
+    assert {r["source"] for r in rows} == {"llama-swap 09 Nov 00:45", "Secondary 10 Nov 09:00"}
     names = [r["model"] for r in rows]
     assert "Qwen3.8-Next-Flash-Q4_K_M.gguf" in names and sum("[" in n for n in names) == 2   # duplicate labelled
     # re-scored over the combined pool: the same scores one run with all six models gives
@@ -152,7 +152,7 @@ def test_compare_combines_runs_and_rescores_together(two_runs, capsys):
         for k in ("agent_quality", "score_agent", "score_sweet", "eval_avg_pct", "eligible"):
             assert r.get(k) == pytest.approx(expected[r["model"]].get(k)), (r["model"], k)
     html = out.read_text()
-    assert '"compare"' in html and "Strata 10 Nov 09:00" in html
+    assert '"compare"' in html and "Secondary 10 Nov 09:00" in html
     # default selection: the newest llama-swap run + the newest Strata run, llama-swap first
     _, rows2 = cmp.compare_runs(load_config(), None)
     assert rows2[0]["source"].startswith("llama-swap")

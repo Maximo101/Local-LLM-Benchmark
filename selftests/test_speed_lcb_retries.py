@@ -189,7 +189,7 @@ def test_call_numbers(tmp_path, value, exp, ok):
 
 def test_lcb_grader_212():
     assert grader_version("livecodebench") == "2.1.2"
-    assert grader_version("mmlu_pro") == grader_version("humaneval") == "2.1.0"     # other datasets keep their cache
+    assert grader_version("mmlu_pro") == grader_version("toolcall") == "2.1.0"      # other datasets keep their cache
 
 
 

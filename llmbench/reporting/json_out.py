@@ -69,16 +69,22 @@ _GROUPS = {
                "rank_state", "rank_reason",
                # v2.3: the Agent score's parts
                "agent_composite_pct", "agent_longctx_pct", "agent_ctx_usable", "agent_ctx_factor", "agent_borderline",
-               "agent_basis"],
+               "agent_basis",
+               # review F5 (display only): Agent points one more long-ctx miss costs; the next-lower model it is
+               # tied with (pairwise, within that distance)
+               "agent_miss_cost", "agent_tie_with"],
     "launch": ["kv_type", "flash_attn", "ngl", "n_cpu_moe", "ubatch", "batch", "parallel", "mmproj", "jinja",
                "override_tensor", "kv_unified"],
     "gguf": ["gguf_gb", "mmproj_gb", "bpw", "gguf_arch", "attn_type", "n_layers", "full_attn_layers", "swa_layers",
              "n_ctx_train", "expert_count", "expert_used", "kv_kib_token", "kv_swa_gb", "kv_approx", "kv_gb_ctx",
              "max_ctx_vram", "tok_per_word"],
-    "context": ["ctx_ok", "prefill_8k_tps", "prefill_16k_tps", "prefill_32k_tps", "prefill_64k_tps", "prefill_128k_tps",
+    "context": ["ctx_ok", "prefill_8k_tps", "prefill_16k_tps", "prefill_32k_tps", "prefill_64k_tps",
+                "prefill_90k_tps", "prefill_128k_tps",
                 "agent_prompt_tokens", "agent_ttft_s", "agent_ttft_warm_s",
                 # v2.3: prefill at depth
-                "prefill_depth_tps", "prefill_depth_ttft_s", "prefill_depth_tokens", "prefill_depth_new"],
+                "prefill_depth_tps", "prefill_depth_ttft_s", "prefill_depth_tokens", "prefill_depth_new",
+                # v2.4.4: long-prompt tests that were due but failed (0 credit in the Agent score's speed factor)
+                "speed_failed"],
     "long_context": ["longctx_32k_pct", "longctx_64k_pct", "longctx_90k_pct", "longctx_128k_pct", "longctx_avg_pct", "longctx_kv_ok",
                      "longctx_note",
                      # v2.4: retrievals asked per length (more when a result was near the pass mark)
@@ -145,7 +151,7 @@ def _model_entry(r):
 
 def _config_snapshot(cfg):
     snap = {k: v for k, v in dataclasses.asdict(cfg).items()
-            if k not in _SECRETS and k not in ("strata_details", "eval_info", "eval_pools")}
+            if k not in _SECRETS and k not in ("strata_details", "strata_models_meta", "eval_info", "eval_pools")}
     snap["ha_configured"] = bool(cfg.ha_url and cfg.ha_token and cfg.ha_cpu_entity)
     snap["api_key_set"] = bool(cfg.api_key)
     return snap
@@ -154,6 +160,7 @@ def _config_snapshot(cfg):
 def build_report(results, cfg, info):
     """`info` carries run-level facts gathered by the CLI: stamp, started/finished (epoch s), hardware, cpu_source,
     mode, status, artifact paths."""
+    from ..config import backend_label
     ds_info = cfg.eval_info or {}
     datasets = {}
     for key, spec in EVAL_SPECS.items():
@@ -170,7 +177,7 @@ def build_report(results, cfg, info):
         "run": {"id": info.get("stamp"), "started_at": iso(started), "finished_at": iso(finished),
                 "duration_s": round(finished - started, 1) if started and finished else None,
                 "status": info.get("status", "complete"), "mode": info.get("mode"),
-                "backend": cfg.backend, "base_url": cfg.base_url,
+                "backend": cfg.backend, "backend_name": backend_label(cfg), "base_url": cfg.base_url,
                 "models_total": len(results), "models_ok": sum(r["status"] == "ok" for r in results),
                 "timing": run_timing(results, info)},
         "host": {"hardware": info.get("hardware"), "platform": platform.platform(),
@@ -186,6 +193,7 @@ def build_report(results, cfg, info):
                         "think_budget_pct": cfg.eval_think_budget_pct if cfg.eval_think_budget == AUTO_BUDGET else None,
                         "think_budget_min": cfg.eval_think_budget_min if cfg.eval_think_budget == AUTO_BUDGET else None,
                         "think_budget_max_pct": cfg.eval_think_budget_max_pct if cfg.eval_think_budget == AUTO_BUDGET else None,
+                        "no_think_budget": cfg.no_think_budget, "no_think_max_tokens": cfg.no_think_max_tokens,
                         "loop_abort": cfg.eval_loop_abort, "salvage": cfg.eval_salvage,
                         "think_budgets": cfg.eval_think_budgets or None, "budget_forcing": cfg.eval_budget_forcing,
                         "sq_basis": next((r.get("eval_sec_basis") for r in results if r.get("eval_sec_basis")), None),

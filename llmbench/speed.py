@@ -426,9 +426,17 @@ def bench_model(cfg, session, gpu, host, ha, model, unload_state) -> dict:
 def _bench_model(cfg, session, gpu, host, ha, model, unload_state) -> dict:
     r = blank(model)
     strata = cfg.backend == "strata"
-    if strata:      # no filename to parse, so take the model facts from .env
-        r.update(params_b=cfg.strata_params_b, active_b=cfg.strata_active_b,
-                 quant=cfg.strata_quant or parse_quant(cfg.strata_model_id or model))
+    meta = (getattr(cfg, "strata_models_meta", None) or {}).get(model) or {}
+    if strata:      # parse what the model id / /v1/models carries; fall back to SECONDARY_* from .env
+        from .scoring import parse_active, parse_params
+        q_name = parse_quant(model)
+        q_id = parse_quant(cfg.strata_model_id) if (cfg.strata_model_id and model == cfg.strata_model) else "unknown"
+        q = (q_name if q_name != "unknown" else None) or meta.get("quant") or cfg.strata_quant or (q_id if q_id != "unknown" else None) or "unknown"
+        r.update(params_b=parse_params(model) or cfg.strata_params_b,
+                 active_b=parse_active(model) or cfg.strata_active_b,
+                 quant=q)
+    elif meta.get("quant") and parse_quant(model) == "unknown":
+        r["quant"] = meta["quant"]
     try:
         with Clock(r, "settle"):
             base = _idle_baseline(cfg, session, gpu, host, model, strata, unload_state)
@@ -464,5 +472,26 @@ def _bench_model(cfg, session, gpu, host, ha, model, unload_state) -> dict:
             agent_ttft(cfg, session, gpu, host, ha, model, r, tpw)
     except BenchError as e:
         print(f"    [warn] long-prompt tests stopped: {e}")
+    r["speed_failed"] = failed_long_prompt_tests(cfg, r) or None
     r["tok_per_word"] = tpw
     return r
+
+
+def failed_long_prompt_tests(cfg, r):
+    """v2.4.4: the long-prompt speed tests this model was due to run but has no result for (an HTTP error, a timeout,
+    no prompt-cache reuse at depth, or the tests stopped part-way): 'prefill_<slot>', 'prefill_depth', 'agent_ttft'.
+    The Agent score gives such a part 0 credit instead of leaving it out, so a test that timed out can never score
+    better than one that finished (scoring.speed_factor). Tests switched off for the run, a length the loaded context
+    does not fit and a length measured later by the long-context test (deferred) are not failures."""
+    ctx, failed = r.get("ctx_size"), []
+    for n in cfg.prefill_ctx_tests:
+        if (ctx and n > ctx) or n in getattr(cfg, "defer_prefill", ()):
+            continue
+        if r.get(f"prefill_{PREFILL_SLOTS[n]}_tps") is None:
+            failed.append(f"prefill_{PREFILL_SLOTS[n]}")
+    if cfg.prefill_depth and depth_for(cfg, ctx) and r.get("prefill_depth_tps") is None:
+        failed.append("prefill_depth")
+    n = cfg.agent_prompt_tokens
+    if n and not (ctx and n + 512 > ctx) and r.get("agent_ttft_s") is None:
+        failed.append("agent_ttft")
+    return failed

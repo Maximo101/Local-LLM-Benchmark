@@ -35,7 +35,7 @@ TRUE_WORDS = ("1", "true", "yes", "on")
 FALSE_WORDS = ("0", "false", "no", "off")
 
 # Read by the code but not user settings (set by the tool for its own subprocesses, or by the OS).
-INTERNAL = {"LLMB_MEM_MB", "PATH", "SYSTEMROOT", "DISPLAY", "WAYLAND_DISPLAY"}
+INTERNAL = {"LLMB_MEM_MB", "LLMB_SUBPROCESS", "LLMB_NPROC_EXTRA", "PATH", "SYSTEMROOT", "DISPLAY", "WAYLAND_DISPLAY"}
 # Old names that still work, -> the current name.
 LEGACY = {"STRATA_SWAP_URL": "SECONDARY_URL",                       # v2.3 name -> current
           # v2.3.5: the endpoint settings are named for their role, not for the products first tested
@@ -157,7 +157,8 @@ class Entry:
         return re.compile("^" + re.sub(r"<[A-Z]+>", "[A-Z0-9_]+?", self.key) + "$")
 
 
-def parse_example(path=EXAMPLE_PATH) -> list[Entry]:
+def parse_example(path=None) -> list[Entry]:
+    path = EXAMPLE_PATH if path is None else path
     entries: list[Entry] = []
     part, part_title, section = 0, "", ""
     last = None
@@ -384,7 +385,8 @@ def _value_problem(value, kind, key=None):
     return None
 
 
-def check_env(env_path=None, example_path=EXAMPLE_PATH, environ=None) -> EnvReport:
+def check_env(env_path=None, example_path=None, environ=None) -> EnvReport:
+    example_path = EXAMPLE_PATH if example_path is None else example_path
     env_path = Path(env_path) if env_path else SCRIPT_DIR / ".env"
     environ = os.environ if environ is None else environ
     rep = EnvReport(env_path=env_path, example_path=Path(example_path))

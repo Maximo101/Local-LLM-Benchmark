@@ -91,34 +91,63 @@ def demo_results(cfg):
 
 
 def _check_servers(cfg):
+    from .client import detect_secondary_name
+    from .config import secondary_label
     print(f"Hardware: {detect_hardware(cfg) or 'not detected'}")
-    print(f"llama-swap: {cfg.base_url}")
+    print(f"Main server: {cfg.base_url}")
     from .locality import remote_warning
     far = remote_warning(cfg.base_url)
     if far:
         print(f"  [warn] {far}")
     ls_ok = False
     try:
-        n = len(make_session(cfg, "llama-swap").get(cfg.models_url, timeout=5).json().get("data", []))
-        print(f"  OK, {n} model(s) listed")
+        r = make_session(cfg, "llama-swap").get(cfg.models_url, timeout=5)
+        data = r.json().get("data", [])
+        if not getattr(cfg, "server_name", None):
+            cfg.server_name_detected = detect_secondary_name(headers=r.headers, models_data=data)
+        eng = getattr(cfg, "server_name", None) or getattr(cfg, "server_name_detected", None)
+        print(f"  OK, {len(data)} model(s) listed" + (f" (engine: {eng})" if eng else ""))
         ls_ok = True
     except (requests.RequestException, ValueError) as e:
         print(f"  FAILED: {e.__class__.__name__}")
     if not cfg.strata_url:
         return
-    print(f"Strata fallback: {cfg.strata_url} (API key {'set' if cfg.strata_api_key else 'NOT set'})"
-          + ("  [not used while llama-swap is up]" if ls_ok else ""))
     s = make_session(cfg, "strata")
-    for method, path, body in (("GET", "/health", None), ("GET", "/v1/models", None),
-                               ("POST", "/v1/chat/completions",
-                                {"model": cfg.strata_model or "strata", "max_tokens": 1,
-                                 "messages": [{"role": "user", "content": "hi"}]})):
+    headers, data, first_id, results = {}, [], None, []
+    for method, path, body in (("GET", "/health", None), ("GET", "/v1/models", None)):
         try:
             r = s.request(method, cfg.strata_url + path, json=body, timeout=15)
+            headers.update({k: v for k, v in r.headers.items() if k not in headers})
+            extra = ""
+            if path == "/v1/models" and r.ok:
+                try:
+                    data = r.json().get("data") or []
+                    ids = [m["id"] for m in data if isinstance(m, dict) and m.get("id")]
+                    first_id = ids[0] if ids else None
+                    extra = f", {len(ids)} model(s) listed"
+                except ValueError:
+                    pass
             hint = "  <- authentication failed: check SECONDARY_API_KEY" if r.status_code in (401, 403) else ""
-            print(f"  {method} {path} -> HTTP {r.status_code}{hint}")
+            results.append(f"  {method} {path} -> HTTP {r.status_code}{extra}{hint}")
         except requests.RequestException as e:
-            print(f"  {method} {path} -> FAILED: {e.__class__.__name__}")
+            results.append(f"  {method} {path} -> FAILED: {e.__class__.__name__}")
+    if not cfg.secondary_name:
+        cfg.secondary_name_detected = detect_secondary_name(headers=headers, models_data=data)
+    probe_model = cfg.strata_model or first_id or "strata"
+    try:
+        r = s.request("POST", cfg.strata_url + "/v1/chat/completions",
+                      json={"model": probe_model, "max_tokens": 1, "messages": [{"role": "user", "content": "hi"}]},
+                      timeout=15)
+        hint = "  <- authentication failed: check SECONDARY_API_KEY" if r.status_code in (401, 403) else ""
+        results.append(f"  POST /v1/chat/completions (model={probe_model}) -> HTTP {r.status_code}{hint}")
+    except requests.RequestException as e:
+        results.append(f"  POST /v1/chat/completions -> FAILED: {e.__class__.__name__}")
+    sec_lbl = secondary_label(cfg)
+    eng_note = f" (engine: {sec_lbl})" if sec_lbl != "Secondary" else ""
+    print(f"Secondary server: {cfg.strata_url}{eng_note} (API key {'set' if cfg.strata_api_key else 'NOT set'})"
+          + ("  [not used while main server is up]" if ls_ok else ""))
+    for line in results:
+        print(line)
 
 
 def _check_gpu(cfg):
@@ -186,13 +215,15 @@ def _largest_processes(ram, n=5):
 def _check_server_process(cfg):
     ram = RamSampler(cfg)
     if cfg.strata_url:
+        from .config import secondary_label
         port = urlparse(cfg.strata_url).port or 80
         ram.listen_port = port
         pids = find_listener_pids(port)
-        print(f"Strata server process (listening on port {port}): "
+        label = secondary_label(cfg)
+        print(f"{label} server process (listening on port {port}): "
               + (", ".join(f"{_comm(p)} (pid {p}) using {ram.rss_gb([p]) or 0:.1f} GB RAM" for p in sorted(pids))
                  if pids else "not found on this host (needs root; Docker bridge ports show docker-proxy)"))
-        print("  Run `python benchmark.py --probe-strata` to see what Strata's API exposes.")
+        print("  Run `python benchmark.py --probe-strata` to see what the secondary API exposes.")
     procs = ram.find_processes()
     for pid in sorted(procs):
         print(f"Inference process matching RAM_PROCESS_PATTERN={cfg.ram_process_pattern!r}: "

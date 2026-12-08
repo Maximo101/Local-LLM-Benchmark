@@ -1,4 +1,4 @@
-# PROJECT_STRUCTURE.md: navigation map for Local-LLM-Benchmark (v2.4.5)
+# PROJECT_STRUCTURE.md: navigation map for Local-LLM-Benchmark (v2.4.7)
 
 Read this file FIRST, then open only the files the task needs. It is self-contained: it describes every module, entry
 point, data flow, output file, test file and rule, so no other document is needed to find your way. It is a map, not
@@ -10,7 +10,7 @@ documentation. Function names are stable and line numbers are not, so find code 
 - Coding agent: Google Antigravity. Its rules file (`AGENTS.md`) and workflows live in the maintainer's workspace
   folder, one level above this repo, together with private notes. They are not part of the repo. All paths in this
   map are relative to the repo root. Cline files (`.clinerules/`, `.clineignore`) are retired.
-- Last updated: 2026-11-30, housekeeping without a version change (see `RELEASE_NOTES_v2.4.1.md`).
+- Last updated: 2026-12-08 (v2.4.7: multi-engine auto-detection, non-GGUF quantisation formats, review batch 3 fixes).
 
 ## 0. Repository files (root)
 
@@ -301,6 +301,8 @@ Helpers other tests import: `test_pipeline.run_cli`, `test_concurrency_funnel.se
 | `--rescore`, `--forget-run`, `--estimate` | `test_rescore_cli.py` |
 | `--diff-runs` | `test_rundiff.py` |
 | settings (`.env.example`, envspec, defaults) | `test_envspec.py`, `test_defaults.py` |
+| secondary / multi-engine detection, non-GGUF quants | `test_secondary_engine.py` |
+| review batch 3 (F6, F7, F10, per_layer_token_embd) | `test_review_batch3.py` |
 | dashboard, settings page | `test_dashboard.py`, `test_ui.py` |
 | resume, outage, status, lock, timing | `test_resume_outage.py` |
 | pause, thermal guard | `test_pause.py` |

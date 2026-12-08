@@ -6,8 +6,8 @@ import random
 import re
 import string
 import sys
-import time
 
+from ..common import now
 from ..config import EVAL_SPECS, rows_for, stage_rows
 from .sandbox import resolve_sandbox
 
@@ -204,6 +204,9 @@ def build_items(cfg, key, ds, idxs):
     return items
 
 
+from .lcb_exclude import lcb_exclude_reason
+
+
 def lcb_candidates(cfg, ds):
     """EVAL_LCB_SINCE: indices of LiveCodeBench problems whose contest_date is on/after the date, or None (all).
     LiveCodeBench's own method is to score only problems released after a model's training cutoff; older problems
@@ -221,6 +224,13 @@ def lcb_candidates(cfg, ds):
         sys.exit(f"[eval] EVAL_LCB_SINCE={cfg.eval_lcb_since}: no LiveCodeBench problem is that recent "
                  f"(newest: {max(vals) if vals else 'unknown'})")
     return keep
+
+
+def filter_lcb_excluded(items):
+    """Drop excluded LiveCodeBench problems AFTER sampling (no top-up), so question_order() and the remaining
+    sampled ids stay identical for a given EVAL_SEED."""
+    kept = [it for it in items if not lcb_exclude_reason(it.get("id", ""), (it.get("row") or {}).get("metadata"))]
+    return kept, len(items) - len(kept)
 
 
 def language_guard(key, items):
@@ -248,7 +258,7 @@ def prepare_eval_data(cfg, rows=0):
           f"{'all rows' if rows is None else f'{rows} rows each'}; cache {cfg.eval_cache_dir})")
     for key in cfg.eval_datasets:
         spec = EVAL_SPECS[key]
-        t = time.time()
+        t = now()
         if spec.get("builtin"):
             from .toolcall_cases import build_items as builtin_items
             pool = builtin_items()
@@ -258,6 +268,7 @@ def prepare_eval_data(cfg, rows=0):
             pools[key] = (len(pool), None)
             print(f"  {spec['label']}: {len(data[key])} of {len(pool)} cases (built in)")
             continue
+        n_excl = 0
         try:
             ds = load_eval_split(cfg, key)
             cand = lcb_candidates(cfg, ds) if key == "livecodebench" else None
@@ -265,6 +276,8 @@ def prepare_eval_data(cfg, rows=0):
             data[key] = build_items(cfg, key, ds, idxs)
             for it, i in zip(data[key], idxs):
                 it["_row"] = i
+            if key == "livecodebench":
+                data[key], n_excl = filter_lcb_excluded(data[key])
             language_guard(key, data[key])
         except SystemExit:
             raise
@@ -274,12 +287,13 @@ def prepare_eval_data(cfg, rows=0):
         avail = len(cand) if cand is not None else len(ds)
         info[key] = {"rows": len(data[key]), "available": avail,
                      "revision": (cfg.eval_revisions or {}).get(key),
-                     "since": cfg.eval_lcb_since if key == "livecodebench" and cand is not None else None}
+                     "since": (cfg.eval_lcb_since or None) if key == "livecodebench" and cand is not None else None}
         pools[key] = (len(ds), cand)
         print(f"  {spec['label']}: {len(data[key])} of {avail} rows"
+              + (f" ({n_excl} excluded)" if n_excl else "")
               + (f" released since {cfg.eval_lcb_since}" if info[key]["since"] else "")
               + (f", revision {info[key]['revision']}" if info[key]["revision"] else "")
-              + f" ({time.time() - t:.1f}s)")
+              + f" ({now() - t:.1f}s)")
     cfg.eval_info = info
     cfg.eval_pools = pools
     if any(EVAL_SPECS[k]["kind"] == "code" for k in cfg.eval_datasets):

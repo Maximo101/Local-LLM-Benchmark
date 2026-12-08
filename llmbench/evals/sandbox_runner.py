@@ -149,14 +149,29 @@ def _kill_group(p):
         pass
 
 
-def run(stdin_text):
-    """Execute prog.py once. Returns (returncode, stdout, stderr, timed_out)."""
+def run(stdin_text, sentinel=None):
+    """Execute prog.py once. Returns (returncode, stdout, stderr, timed_out).
+    When `sentinel` is given (script mode, F7), prog.py is run via runpy from a stdin bootstrap so the sentinel never
+    appears in prog.py, /proc/self/cmdline, or os.environ, and sys.exit(0)/sys.excepthook cannot trigger it."""
     op, ep = os.path.join(SCRATCH, "out"), os.path.join(SCRATCH, "err")
+    if sentinel:
+        cmd = [sys.executable, "-I", "-", PROG]
+        inp = (
+            "import os as _o, runpy as _r, sys as _s\n"
+            "_w = _o.write\n"
+            "_p = _s.argv[1]\n"
+            "_s.argv = [_p]\n"
+            "_r.run_path(_p, run_name='__main__')\n"
+            f"_w(1, {(chr(10) + sentinel + chr(10)).encode()!r})\n"
+        ).encode("utf-8")
+    else:
+        cmd = [sys.executable, "-I", PROG]
+        inp = stdin_text.encode("utf-8", "replace")
     with open(op, "wb") as fo, open(ep, "wb") as fe:
-        p = subprocess.Popen([sys.executable, "-I", PROG], stdin=subprocess.PIPE, stdout=fo, stderr=fe,
+        p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=fo, stderr=fe,
                              cwd=SCRATCH, start_new_session=True)
         try:
-            p.communicate(input=stdin_text.encode("utf-8", "replace"), timeout=TIMEOUT)
+            p.communicate(input=inp, timeout=TIMEOUT)
             rc, to = p.returncode, False
         except subprocess.TimeoutExpired:
             _kill_group(p)
@@ -230,7 +245,7 @@ def same_json(out, exp):
 mode = spec["mode"]
 res = {"ok": False, "reason": ""}
 if mode == "script":
-    rc, out, err, to = run("")
+    rc, out, err, to = run("", sentinel=SENTINEL)
     if to:
         res["reason"] = "timeout"
     elif rc != 0:

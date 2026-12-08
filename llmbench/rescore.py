@@ -78,6 +78,9 @@ def rescore_run(cfg, arg=None, write=True):
         print(f"  Agent basis now: {basis}")
     for line in compare_table(old_rows, rows):
         print(line)
+    from .scoring import tie_lines
+    for line in tie_lines(rows):                     # display only: ranks closer than one long-ctx miss
+        print("  " + line)
     if not write:
         return rows
     from .reporting.dashboard import render_dashboard

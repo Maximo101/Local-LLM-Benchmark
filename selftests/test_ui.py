@@ -713,13 +713,16 @@ def test_models_list_falls_back_to_strata(monkeypatch):
     monkeypatch.setattr(server, "_fetch_model_ids", fake)
     vals = {"SERVER_URL": "http://h:8000", "SECONDARY_URL": "http://h:8080", "SECONDARY_API_KEY": "k"}
     d = server.list_server_models(vals)
-    assert d["backend"] == "Strata" and d["url"] == "http://h:8080" and "llama-swap did not answer" in d["note"]
+    assert d["backend"] == "Secondary" and d["url"] == "http://h:8080" and "Main server did not answer" in d["note"]
     assert [m["id"] for m in d["models"]] == ["Qwen3.8-Next-Flash"]
     assert calls[-1] == ("http://h:8080", "k", True)
-    # llama-swap answering wins, no note
+    # explicit SECONDARY_NAME is used as the label
+    d_named = server.list_server_models({**vals, "SECONDARY_NAME": "Basalt"})
+    assert d_named["backend"] == "Basalt" and "listing Basalt at http://h:8080" in d_named["note"]
+    # main server answering wins, no note
     monkeypatch.setattr(server, "_fetch_model_ids", lambda u, k, strata=False: ["a", "b"])
     d = server.list_server_models(vals)
-    assert d["backend"] == "llama-swap" and d["note"] is None and len(d["models"]) == 2
+    assert d["backend"] == "Main server" and d["note"] is None and len(d["models"]) == 2
     # no Strata configured: the llama-swap error is shown as before
     monkeypatch.setattr(server, "_fetch_model_ids", fake)
     d = server.list_server_models({"SERVER_URL": "http://h:8000"})
@@ -732,7 +735,9 @@ def test_estimate_names_the_strata_model_not_the_history(monkeypatch):
     from llmbench import estimate
     cfg = SimpleNamespace(backend="strata", strata_url="http://h:8080", strata_model="Qwen3.8-Next-Flash",
                           strata_model_id="x", model_filter="", include_models=(), exclude_models=())
-    assert estimate._models(cfg, {"a": {}, "b": {}}) == (["Qwen3.8-Next-Flash"], "Strata")
+    assert estimate._models(cfg, {"a": {}, "b": {}}) == (["Qwen3.8-Next-Flash"], "Secondary")
+    cfg.secondary_name = "Basalt"
+    assert estimate._models(cfg, {"a": {}, "b": {}}) == (["Qwen3.8-Next-Flash"], "Basalt")
     cfg.exclude_models = ("Qwen3.8-Next-Flash",)                 # excluded: not silently replaced by the history
     assert estimate._models(cfg, {"a": {}, "b": {}})[0] == []
 
