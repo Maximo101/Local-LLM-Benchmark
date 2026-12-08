@@ -47,7 +47,7 @@ This allows you to:
 * 📊 **RTX 5070 Ti Dashboard:** [View Live Interactive Dashboard](https://htmlpreview.github.io/?https://github.com/Maximo101/Local-LLM-Benchmark/blob/main/assets/5070ti_benchmark_dashboard.html)
 
 * 📊 **RTX 5070 Ti Dashboard - Latest Models:** [View Live Interactive Dashboard](https://htmlpreview.github.io/?https://github.com/Maximo101/Local-LLM-Benchmark/blob/main/assets/5070ti_benchmark_dashboard-latest.html)
-* 📊 **RTX 5070 Ti Dashboard - Comparing Llama-swap run with Basalt:** [View Live Interactive Dashboard](https://htmlpreview.github.io/?https://github.com/Maximo101/Local-LLM-Benchmark/blob/main/assets/5070ti_benchmark_dashboard-compare.html)
+* 📊 **RTX 5070 Ti Dashboard - Comparing Llama-swap run with Basalt:** [View Live Interactive Dashboard](https://htmlpreview.github.io/?https://github.com/Maximo101/Local-LLM-Benchmark/blob/main/assets/5070ti_benchmark-compare.html)
 
 (if you would like to share results please contact us)
 
