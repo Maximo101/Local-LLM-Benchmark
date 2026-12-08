@@ -4,7 +4,7 @@
   <img src="./assets/banner.png" alt="Banner" width="100%" />
 </a>
 
-An automated, real-load benchmark for LLMs tested on [llama-swap](https://github.com/mostlygeek/llama-swap), this benchmark suite works out-of-the-box with any OpenAI API-compatible endpoint—including Ollama, llama.cpp, LM Studio, vLLM, and cloud providers.
+An automated, real-load benchmark for LLMs tested on [llama-swap](https://github.com/mostlygeek/llama-swap) and [Basalt](https://github.com/jesdga95/basalt) (and briefly tested for single-model runs on `ghcr.io/niko1221/strata:latest-cuda13`), this benchmark suite works out-of-the-box with any OpenAI API-compatible endpoint—including Ollama, llama.cpp, LM Studio, vLLM, and cloud providers.
 
 ## **Speed Test**
 For every model on your server selected it measures generation speed (Technical + Logic prompts), prefill speed at the prompt lengths you actually deploy, agent-prompt time to first token, load time, prompt-cache efficiency and context size, while tracking GPU power, VRAM, temperature and CPU power. It reads what the server really loaded (launch flags and the GGUF header: KV-cache type, bits per weight, experts, KV cost per token). From those it derives energy per token, efficiency and (optionally) electricity cost. Note: Speed tests are quick and can be done seperately to evaluation tests.
@@ -75,12 +75,12 @@ v1.0 Created a simple speed test and basic dashboard. v1.50 added basic evaluati
 
 ## 🔌 Universal Compatibility (OpenAI API Standard)
 
-While this benchmark suite was originally built and thoroughly tested using **llama-swap**, it is completely engine-agnostic.
+While this benchmark suite was originally built and thoroughly tested using **llama-swap**, it is also tested on **[Basalt](https://github.com/jesdga95/basalt)** (multi-model, including NVFP4) and was briefly tested for single-model runs on **`ghcr.io/niko1221/strata:latest-cuda13`**. It is engine-agnostic and auto-detects the running engine for `--check`, `results.json`, and the dashboard header.
 
 Because the tool utilizes the industry-standard OpenAI API format (`/v1/chat/completions`), **any backend that mimics this format will seamlessly plug into the dashboard.**
 
 This means it works out-of-the-box with:
-* **Local Inference Engines:** `llama.cpp` (via `llama-server`), **Ollama** (which natively exposes an OpenAI-compatible endpoint), **LM Studio**, and **vLLM**.
+* **Local Inference Engines:** **llama-swap**, **[Basalt](https://github.com/jesdga95/basalt)**, `llama.cpp` (via `llama-server`), **Ollama** (which natively exposes an OpenAI-compatible endpoint), **LM Studio**, **vLLM**, **Strata** (`ghcr.io/niko1221/strata:latest-cuda13`), and other OpenAI-compatible forks.
 * **Cloud Providers:** **Groq**, standard **OpenAI** endpoints, or any other API-compatible hosted service.
 
 > ⚠️ **Note on Cloud Providers:** While the dashboard supports cloud-based OpenAI-compatible endpoints, **it is primarily optimized and tested for local hardware evaluation.** If you run comprehensive test suites against commercial cloud providers, standard API usage rates and token costs will apply.
@@ -841,7 +841,9 @@ This project was built through a collaborative multi-AI workflow: directed by th
 
 | Project | Used for | Licence |
 | --- | --- | --- |
-| [llama-swap](https://github.com/mostlygeek/llama-swap) by mostlygeek | The model-swapping proxy this tool benchmarks through | MIT |
+| [llama-swap](https://github.com/mostlygeek/llama-swap) by mostlygeek | The model-swapping proxy this tool was originally built and tested through | MIT |
+| [Basalt](https://github.com/jesdga95/basalt) by jesdga95 | Multi-model local inference engine tested with this suite (including NVFP4 and `/props` metadata) | MIT |
+| Strata (`ghcr.io/niko1221/strata:latest-cuda13`) by niko1221 | OpenAI-compatible inference container briefly tested for single-model runs | See upstream project (licence unclear) |
 | [llama.cpp](https://github.com/ggml-org/llama.cpp) (ggml-org) | llama-server, its `/props`, `/apply-template`, `/completion` and `timings` fields, and the [GGUF file format](https://github.com/ggml-org/ggml/blob/master/docs/gguf.md) read by `llmbench/gguf.py` (own implementation, no code copied) | MIT |
 | [Chart.js](https://www.chartjs.org/) 4.4.1, © 2014-2022 Chart.js Contributors | Dashboard charts. From v2.3.1 the minified build (`dist/chart.umd.js` of the npm package) is bundled in `llmbench/reporting/vendor/` with its licence text and written into every dashboard, so a dashboard opens offline and loads nothing from a CDN | MIT ([licence](llmbench/reporting/vendor/LICENSE-chartjs.md)) |
 | [Hugging Face `datasets`](https://github.com/huggingface/datasets) / `huggingface_hub` | Downloading and caching the evaluation datasets | Apache 2.0 |
