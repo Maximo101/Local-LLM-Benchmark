@@ -95,15 +95,18 @@ def run_lc_lengths(rows):
 def usable_ctx(r, cfg, run_lengths):
     """(usable context in tokens or None, why-not text or None).
     The loaded context, capped at the longest long-ctx length passed (>= AGENT_CTX_PASS_PCT) when a length that fits
-    did not pass. None when the loaded context is unknown."""
+    did not pass. When the loaded context is unknown (F6), cap at the longest contiguous long-ctx length passed (or
+    None when the model has no long-ctx results)."""
     loaded = r.get("ctx_size")
     pass_pct = getattr(cfg, "agent_ctx_pass_pct", DEFAULT_CTX_PASS)
-    if not loaded or not run_lengths or not pass_pct:
+    if not run_lengths or not pass_pct:
         return loaded, None
     lc = {LC_TOKENS[l]: p for l, p in lc_results(r).items()}
+    if not loaded and not lc:
+        return None, None
     passed = 0
     for length in run_lengths:
-        if length > loaded:
+        if loaded and length > loaded:
             break                                          # does not fit: the loaded context decides above here
         p = lc.get(length)
         if p is None or p < pass_pct:
@@ -111,7 +114,7 @@ def usable_ctx(r, cfg, run_lengths):
                    f"long-ctx {p:.0f}% at {ctx_label(length)} is below AGENT_CTX_PASS_PCT {pass_pct:g}%")
             return passed, why
         passed = length
-    return loaded, None
+    return loaded if loaded else passed, None
 
 
 # --------------------------------------------------------------------------- the three parts
@@ -242,7 +245,7 @@ def exclusion(r, cfg, has_tools, run_lengths=()):
     if cfg.agent_ctx_min and ctx and ctx < cfg.agent_ctx_min:
         return (f"no Agent score: context {ctx_label(ctx)} is below AGENT_CTX_MIN {ctx_label(cfg.agent_ctx_min)}")
     use, why = usable_ctx(r, cfg, run_lengths)
-    if cfg.agent_ctx_min and ctx and use is not None and use < cfg.agent_ctx_min:
+    if cfg.agent_ctx_min and use is not None and use < cfg.agent_ctx_min:
         works = f"works up to {ctx_label(use)} only" if use else "no length passed"
         return f"no Agent score: {why} ({works}; AGENT_CTX_MIN {ctx_label(cfg.agent_ctx_min)})"
     tp = r.get(f"eval_{TOOL_KEY}_pct")

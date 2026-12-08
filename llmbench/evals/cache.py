@@ -36,6 +36,9 @@ DATASET_GRADER_VERSION: dict[str, str] = {
     # 2.1.1: float tolerance 1e-6 -> 1e-5 in sandbox_runner (LeetCode 1e-5 spec; fixes 3763)
     # 2.1.2: an INTEGER expected value is compared exactly (the relative tolerance had accepted 1000009 for 1000000)
     "livecodebench": "2.1.2",
+    # 2.1.1 (F7): script-mode sentinel kept out of prog.py (run via stdin bootstrap) so code cannot read/fake it
+    "humaneval": "2.1.1",
+    "mbpp": "2.1.1",
 }
 
 # v2.4.4: grading failures that are the machine's, not the model's. Such a record is an API error: never cached, and
@@ -178,6 +181,34 @@ def grading_key(cfg, key):
     """What turns a reply of dataset `key` into a verdict: its grader version and its grading-only settings."""
     return _sha({"dataset": key, "grader": grader_version(key),
                  "settings": {s: getattr(cfg, s, None) for s in GRADING_SETTINGS.get(key, ())}})[:16]
+
+
+def item_gold_hash(key, item):
+    """Short hash of an item's reference answer or tests (F10), without changing question_key.
+    Used at cache lookup to detect upstream dataset fixes and trigger local re-grade."""
+    row = item.get("row") or {}
+    if key == "humaneval":
+        data = {"ep": row.get("entry_point"), "test": row.get("test")}
+    elif key == "mbpp":
+        data = {"setup": row.get("test_setup_code"), "tests": row.get("test_list")}
+    elif key == "livecodebench":
+        data = {"pub": row.get("public_test_cases"), "mode": item.get("mode"), "func": item.get("func")}
+    elif key == "toolcall":
+        data = {"expected": item.get("expected")}
+    else:
+        data = {"gold": item.get("gold")}
+    return _sha(data)[:16]
+
+
+def gold_changed(key, item, hit):
+    """F10: True when the item's gold answer or tests differ from what the cached record was graded against.
+    Legacy records without gold_hash still compare stored 'gold' for QA/math and keep code/tool hits intact."""
+    stored_h = hit.get("gold_hash")
+    if stored_h is not None:
+        return stored_h != item_gold_hash(key, item)
+    if item.get("gold") is not None and hit.get("gold") is not None:
+        return str(hit["gold"]) != str(item["gold"])
+    return False
 
 
 _NATURAL_END = ("stop", "tool_calls")

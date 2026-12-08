@@ -6,8 +6,8 @@ import random
 import re
 import string
 import sys
-import time
 
+from ..common import now
 from ..config import EVAL_SPECS, rows_for, stage_rows
 from .sandbox import resolve_sandbox
 
@@ -258,7 +258,7 @@ def prepare_eval_data(cfg, rows=0):
           f"{'all rows' if rows is None else f'{rows} rows each'}; cache {cfg.eval_cache_dir})")
     for key in cfg.eval_datasets:
         spec = EVAL_SPECS[key]
-        t = time.time()
+        t = now()
         if spec.get("builtin"):
             from .toolcall_cases import build_items as builtin_items
             pool = builtin_items()
@@ -293,7 +293,7 @@ def prepare_eval_data(cfg, rows=0):
               + (f" ({n_excl} excluded)" if n_excl else "")
               + (f" released since {cfg.eval_lcb_since}" if info[key]["since"] else "")
               + (f", revision {info[key]['revision']}" if info[key]["revision"] else "")
-              + f" ({time.time() - t:.1f}s)")
+              + f" ({now() - t:.1f}s)")
     cfg.eval_info = info
     cfg.eval_pools = pools
     if any(EVAL_SPECS[k]["kind"] == "code" for k in cfg.eval_datasets):

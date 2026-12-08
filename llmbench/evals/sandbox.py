@@ -224,9 +224,6 @@ def _run_in_sandbox(cfg, program, mode, tests, per_test_timeout):
     runs = max(1, len(tests)) if mode != "script" else 1
     total = per_test_timeout * runs + 20                  # + container start-up / image warm-up allowance
     nonce, sentinel = secrets.token_hex(16), "@@PASS-" + secrets.token_hex(16)
-    if mode == "script":
-        # os.write(1, ...) bypasses a redefined print()/sys.stdout and is flushed immediately
-        program += f"\n\n__import__('os').write(1, b'{sentinel}\\n')\n"
     job = json.dumps({"mode": mode, "tests": tests, "timeout": per_test_timeout,
                       "sentinel": sentinel if mode == "script" else None}).encode()
     payload = nonce.encode() + b"\n" + job

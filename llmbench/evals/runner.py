@@ -52,9 +52,9 @@ from ..telemetry.host import parse_launch_args
 from ..config import (AUTO_BUDGET, EVAL_SPECS, FALLBACK_TOKENS, eval_temperature_for, funnel_stages, rows_for, sampling_label,
                       stage_rows, temperature_label, think_budget, think_budget_label, think_budget_basis)
 from .answers import extract_choice, extract_code, strip_think
-from .cache import (GRADER_VERSION, ResultCache, SanityCheck, budget_free_key, grader_version, grading_key,
-                    infra_failure, model_fingerprint, question_key, reask_worthy, regrade_text, response_key,
-                    same_answer, weak_model_fingerprint)
+from .cache import (GRADER_VERSION, ResultCache, SanityCheck, budget_free_key, gold_changed, grader_version,
+                    grading_key, infra_failure, item_gold_hash, model_fingerprint, question_key, reask_worthy,
+                    regrade_text, response_key, same_answer, weak_model_fingerprint)
 from .funnel import gate
 from .grading import grade_item
 from .longctx import run_longctx
@@ -551,6 +551,7 @@ class DatasetRun:
                 rec["tests_n"] = len(item["tests"])          # v2.4.4: how many tests the verdict rests on
             # v2.4.5: what a later run needs to re-grade this reply instead of asking again when only grading changes
             rec["grading"] = grading_key(self.cfg, self.key)
+            rec["gold_hash"] = item_gold_hash(self.key, item)
             rec["graded"] = bool(v.get("graded"))
             if self.spec["kind"] == "tool" and err is None:
                 rec["grade_text"] = text
@@ -694,8 +695,9 @@ class DatasetRun:
                         payload.get("max_tokens"))
                     if hit is not None:
                         self._budget_reused = getattr(self, "_budget_reused", 0) + 1
-                if hit is not None and hit.get("grading") != grading_key(cfg, self.key):
-                    hit = await self._regrade_hit(item, payload, qkey, hit)          # v2.4.5: grading changed
+                if hit is not None and (hit.get("grading") != grading_key(cfg, self.key)
+                                        or gold_changed(self.key, item, hit)):
+                    hit = await self._regrade_hit(item, payload, qkey, hit)          # v2.4.5 / F10: grading or gold changed
                     if hit is not None and hit.get("api_error"):     # the local re-grade could not finish
                         hit.update(stage=self.stage)
                         self._account(hit)
@@ -732,8 +734,11 @@ class DatasetRun:
         gkey = grading_key(cfg, self.key)
         akey = budget_free_key(cfg, self.key, item, payload)
         rkey = response_key(cfg, self.key, item, payload, self.budget)
+        ghash = item_gold_hash(self.key, item)
         if not hit.get("graded"):
             hit["grading"] = gkey
+            hit["gold_hash"] = ghash
+            hit["gold"] = item.get("gold")
             me.cache.store(self.model, me.fp, qkey, hit, akey, rkey)
             return hit
         text = regrade_text(hit, self.spec["kind"])
@@ -752,7 +757,7 @@ class DatasetRun:
             hit.update(correct=False, answer=None, reason=why, api_error=True, cached=False)
             return hit                            # counted as an API error in this run, never stored
         hit.update(correct=bool(ok), answer=pred, reason=why, grade_s=round(now() - t_g, 3), grading=gkey,
-                   regraded=True)
+                   gold=item.get("gold"), gold_hash=ghash, regraded=True)
         self._regraded = getattr(self, "_regraded", 0) + 1
         me.cache.store(self.model, me.fp, qkey, hit, akey, rkey)
         return hit
