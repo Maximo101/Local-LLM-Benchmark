@@ -950,7 +950,14 @@ def sampling_label(cfg, model, argv=None):
             found.append(f"{SAMPLING_FLAGS[key]} {val}")
     if found:
         return "server: " + ", ".join(found)
-    return "server: llama-server defaults" if argv else "server (launch flags not readable)"
+    if not argv:
+        return "server (launch flags not readable)"
+    eng = (getattr(cfg, "secondary_name", None) or getattr(cfg, "secondary_name_detected", None)
+           if getattr(cfg, "backend", None) == "strata"
+           else getattr(cfg, "server_name", None) or getattr(cfg, "server_name_detected", None))
+    if eng and "llama" not in eng.lower():
+        return f"server: {eng} defaults"
+    return "server: llama-server defaults"
 
 
 def temperature_label(cfg):

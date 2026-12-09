@@ -36,8 +36,9 @@ KV_TYPE_BYTES = {"f32": 4.0, "f16": 2.0, "bf16": 2.0, "q8_0": 34 / 32, "q5_1": 2
                  "q4_1": 20 / 32, "q4_0": 18 / 32, "iq4_nl": 18 / 32}
 # Lower number = lower precision. Used to compare a KV type against a required minimum (e.g. "at least q8_0").
 KV_PRECISION = {"f32": 9, "fp32": 9, "f16": 8, "fp16": 8, "bf16": 8,
-                "q8_0": 7, "fp8": 7, "int8": 7, "q5_1": 6, "q5_0": 5, "q4_1": 4,
-                "iq4_nl": 3, "q4_0": 3, "fp4": 3, "int4": 3}
+                "q8_0": 7, "q8": 7, "fp8": 7, "fp8_e4m3": 7, "fp8_e4m3fn": 7, "fp8_e5m2": 7,
+                "e4m3": 7, "e5m2": 7, "int8": 7, "q5_1": 6, "q5_0": 5, "q4_1": 4,
+                "iq4_nl": 3, "q4_0": 3, "q4": 3, "fp4": 3, "int4": 3}
 
 # llama.cpp's hard-coded sliding-window layouts, for files that do not store the pattern. period N = every N-th layer
 # (the last one of each group) uses full attention, the others use the sliding window.

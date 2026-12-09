@@ -230,7 +230,9 @@ def _fill_memory(r, cfg, overhead):
         return
     if r["offload"]:                                 # CPU-offload flags: server RAM above the typical overhead
         r["ram_spill_gb"] = max(0.0, src - (overhead or 0.0))
-    else:                                            # launch flags unknown (e.g. Strata): size threshold
+    elif overhead is not None:                       # no explicit offload flag, but baseline overhead is known
+        r["ram_spill_gb"] = max(0.0, src - overhead)
+    else:                                            # launch flags unknown (e.g. Strata / Basalt): size threshold
         r["ram_spill_gb"] = src if src >= cfg.spill_threshold_gb else 0.0
 
 

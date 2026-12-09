@@ -250,8 +250,14 @@ def inflight_cap(cfg, me, key, items):
         fit = max(1, me.ctx // per)
         if fit < want:
             want = fit
-            why.append(f"KV pool {me.ctx:,} tokens / up to {per:,} per request"
-                       + ("" if me.kv_unified else " (KV pool assumed shared: --kv-unified not seen)"))
+            row = getattr(me, "r", None) or {}
+            eng = row.get("_launch_engine") or ""
+            if not eng:
+                sn = getattr(cfg, "server_name", None) or getattr(cfg, "server_name_detected", None) or ""
+                eng = "llama.cpp" if (not sn or "llama" in sn.lower()) else sn.lower()
+            suffix = "" if me.kv_unified else (" (KV pool assumed shared: --kv-unified not seen)"
+                                                if eng == "llama.cpp" else " (KV pool assumed shared)")
+            why.append(f"KV pool {me.ctx:,} tokens / up to {per:,} per request" + suffix)
     return want, "; ".join(why)
 
 

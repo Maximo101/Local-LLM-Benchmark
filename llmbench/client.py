@@ -299,7 +299,8 @@ def extract_model_meta(entry) -> dict:
         return {}
     from .scoring import parse_quant
     out = {}
-    containers = [entry] + [entry[k] for k in ("details", "meta", "metadata") if isinstance(entry.get(k), dict)]
+    containers = [entry] + [entry[k] for k in ("details", "meta", "metadata", "model_info")
+                            if isinstance(entry.get(k), dict)]
     for box in containers:
         if "quant" not in out:
             for k in ("quantization", "quantization_level", "quant", "dtype", "precision", "weight_dtype", "format"):
@@ -380,16 +381,21 @@ def upstream_url(cfg, model):
 
 
 def get_props(cfg, session, model):
-    """llama-server's /props for the loaded model (through llama-swap's /upstream/<model>/ route, or the Strata base
-    URL). {} when unavailable. Holds n_ctx, model_path, total_slots (= --parallel), chat_template and build_info."""
-    url = f"{upstream_url(cfg, model)}/props"
-    try:
-        r = session.get(url, timeout=10)
-        if r.ok:
-            j = r.json()
-            return j if isinstance(j, dict) else {}
-    except (requests.RequestException, ValueError):
-        pass
+    """Server's /props for the loaded model (llama-swap's /upstream/<model>/props, falling back to /props for
+    direct engines such as Basalt or llama-server). {} when unavailable."""
+    urls = [f"{upstream_url(cfg, model)}/props"]
+    direct = f"{cfg.base_url}/props"
+    if direct not in urls:
+        urls.append(direct)
+    for url in urls:
+        try:
+            r = session.get(url, timeout=10)
+            if r.ok:
+                j = r.json()
+                if isinstance(j, dict):
+                    return j
+        except (requests.RequestException, ValueError):
+            pass
     return {}
 
 

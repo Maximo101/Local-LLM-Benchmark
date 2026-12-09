@@ -78,17 +78,48 @@ class HostMeter:
 
 
 _FA_VALUES = ("on", "off", "auto", "1", "0", "true", "false", "enabled", "disabled")
+_BASALT_FLAGS = {"--kv", "--ple-io", "--vram-reserve-mib", "--resident-budget-gib", "--max-context"}
+_VLLM_FLAGS = {"--max-model-len", "--kv-cache-dtype", "--cpu-offload-gb"}
+_LLAMA_FLAGS = {"-ngl", "--n-gpu-layers", "--gpu-layers", "--n-cpu-moe", "-ncmoe", "--cpu-moe", "-cmoe",
+                "-ctk", "--cache-type-k", "-ctv", "--cache-type-v", "-fa", "--flash-attn",
+                "-ub", "--ubatch-size", "-kvu", "--kv-unified", "-no-kvu", "--no-kv-unified"}
+_LLAMA_EXES = ("llama-server", "llama", "ollama", "ik_llama", "koboldcpp", "lmstudio", "lms")
 
 
-def parse_launch_args(argv) -> dict:
-    """Read the llama-server launch flags that decide what lives in system RAM instead of VRAM, and how big the KV
-    cache is: -ngl, --n-cpu-moe / --cpu-moe, -ot, -nkvo, -c, -ctk / -ctv, -fa, -ub / -b, --mmproj, -np, -m, --jinja, -kvu / -no-kvu. `argv` keeps the normalised tokens (for the result-cache fingerprint; never exported)."""
+def detect_launch_engine(toks, exe=None, engine_hint=None) -> str:
+    """Identify the inference engine family from executable name, configured/detected engine hint, and launch flags.
+    Returns 'basalt', 'strata', 'vllm', 'sglang', 'llama.cpp', or 'other'."""
+    names = " ".join(s.lower() for s in (exe or "", engine_hint or "") if s)
+    flag_set = set(toks)
+    if "basalt" in names or (flag_set & _BASALT_FLAGS) or any(t.lower().endswith(".basalt") for t in toks):
+        return "basalt"
+    if "strata" in names:
+        return "strata"
+    if "sglang" in names:
+        return "sglang"
+    if "vllm" in names or (flag_set & _VLLM_FLAGS):
+        return "vllm"
+    if any(k in names for k in _LLAMA_EXES) or (flag_set & _LLAMA_FLAGS):
+        return "llama.cpp"
+    if not names:
+        return "llama.cpp"
+    return "other"
+
+
+def parse_launch_args(argv, exe=None, engine_hint=None) -> dict:
+    """Read inference-server launch flags that decide what lives in system RAM instead of VRAM, and how big the KV
+    cache is. Supports llama.cpp (-ngl, --n-cpu-moe, -ctk/-ctv, -c, -fa, -ub/-b, -np, -m, --jinja, -kvu), Basalt
+    (--kv, --max-context, --resident-budget-gib, --ple-io, --vram-reserve-mib), and vLLM/SGLang (--max-model-len,
+    --kv-cache-dtype, --cpu-offload-gb). `argv` keeps the normalised tokens (for the result-cache fingerprint)."""
     toks = []
     for a in argv:
         toks.extend(a.split("=", 1) if a.startswith("--") and "=" in a else [a])
-    info = {"ngl": None, "n_cpu_moe": None, "cpu_moe": False, "no_kv_offload": False, "ot_cpu": False, "ctx": None,
+    info = {"engine": detect_launch_engine(toks, exe=exe, engine_hint=engine_hint),
+            "ngl": None, "n_cpu_moe": None, "cpu_moe": False, "no_kv_offload": False, "ot_cpu": False, "ctx": None,
             "ctk": None, "ctv": None, "fa": None, "ubatch": None, "batch": None, "mmproj": None, "parallel": None,
-            "model_path": None, "jinja": False, "ot": None, "swa_full": False, "kv_unified": None, "argv": toks}
+            "model_path": None, "jinja": False, "ot": None, "swa_full": False, "kv_unified": None,
+            "resident_budget_gib": None, "vram_reserve_mib": None, "ple_io": None, "cpu_offload_gb": None,
+            "argv": toks}
     for i, a in enumerate(toks):
         nxt = toks[i + 1] if i + 1 < len(toks) else ""
         try:
@@ -103,12 +134,23 @@ def parse_launch_args(argv) -> dict:
             elif a in ("-ot", "--override-tensor"):
                 info["ot_cpu"] = info["ot_cpu"] or "cpu" in nxt.lower()
                 info["ot"] = (info["ot"] + ";" if info["ot"] else "") + nxt[:120]
-            elif a in ("-c", "--ctx-size"):
+            elif a in ("-c", "--ctx-size", "--max-context", "--max-model-len", "--context-length"):
                 info["ctx"] = int(nxt)
             elif a in ("-ctk", "--cache-type-k"):
                 info["ctk"] = nxt.lower()
             elif a in ("-ctv", "--cache-type-v"):
                 info["ctv"] = nxt.lower()
+            elif a in ("--kv", "--kv-cache-dtype"):
+                if nxt and nxt.lower() != "auto":
+                    info["ctk"] = info["ctv"] = nxt.lower()
+            elif a == "--resident-budget-gib":
+                info["resident_budget_gib"] = float(nxt)
+            elif a == "--vram-reserve-mib":
+                info["vram_reserve_mib"] = int(nxt)
+            elif a == "--ple-io":
+                info["ple_io"] = nxt.lower()
+            elif a == "--cpu-offload-gb":
+                info["cpu_offload_gb"] = float(nxt)
             elif a in ("-fa", "--flash-attn"):
                 # newer llama.cpp: -fa on|off|auto; older: a bare switch
                 info["fa"] = nxt.lower() if nxt.lower() in _FA_VALUES else "on"
@@ -140,18 +182,24 @@ def parse_launch_args(argv) -> dict:
 
 
 def offload_summary(info) -> str:
-    """Human-readable list of CPU-offload flags; '' means the model was launched fully on the GPU."""
+    """Human-readable list of CPU-offload flags; '' means no explicit CPU-offload flag was seen."""
     parts = []
-    if info["n_cpu_moe"]:
+    if info.get("n_cpu_moe"):
         parts.append(f"n-cpu-moe {info['n_cpu_moe']}")
-    if info["cpu_moe"]:
+    if info.get("cpu_moe"):
         parts.append("cpu-moe")
-    if info["ngl"] is not None and info["ngl"] < 99:
+    if info.get("ngl") is not None and info["ngl"] < 99:
         parts.append(f"ngl {info['ngl']}")
-    if info["no_kv_offload"]:
+    if info.get("no_kv_offload"):
         parts.append("KV on CPU")
-    if info["ot_cpu"]:
+    if info.get("ot_cpu"):
         parts.append("override-tensor CPU")
+    if info.get("resident_budget_gib"):
+        parts.append(f"resident-budget {info['resident_budget_gib']:g}G")
+    if info.get("ple_io"):
+        parts.append(f"ple-io {info['ple_io']}")
+    if info.get("cpu_offload_gb"):
+        parts.append(f"cpu-offload {info['cpu_offload_gb']:g}G")
     return ", ".join(parts)
 
 
@@ -268,7 +316,8 @@ class RamSampler(threading.Thread):
             argv = Path(f"/proc/{best}/cmdline").read_bytes().decode("utf-8", "ignore").split("\0")
         except OSError:
             return None
-        info = parse_launch_args([a for a in argv[1:] if a])
+        exe = os.path.basename(argv[0]) if argv and argv[0] else None
+        info = parse_launch_args([a for a in argv[1:] if a], exe=exe)
         info["pid"] = best
         return info
 
