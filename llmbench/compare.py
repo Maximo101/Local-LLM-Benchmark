@@ -233,7 +233,7 @@ def compare_runs(cfg, args=None, force=False):
     base_cfg.eval_info = datasets
     base_cfg.eval_longctx = any((d.get("evaluation") or {}).get("long_context") for d in docs)
     for r in rows:                                        # derived fields are computed again over the whole set
-        r.pop("eligible", None)
+        r["eligible"] = False
     finalize(rows, base_cfg)
 
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")

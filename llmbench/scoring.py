@@ -230,7 +230,9 @@ def _fill_memory(r, cfg, overhead):
         return
     if r["offload"]:                                 # CPU-offload flags: server RAM above the typical overhead
         r["ram_spill_gb"] = max(0.0, src - (overhead or 0.0))
-    else:                                            # launch flags unknown (e.g. Strata): size threshold
+    elif overhead is not None:                       # no explicit offload flag, but baseline overhead is known
+        r["ram_spill_gb"] = max(0.0, src - overhead)
+    else:                                            # launch flags unknown (e.g. Strata / Basalt): size threshold
         r["ram_spill_gb"] = src if src >= cfg.spill_threshold_gb else 0.0
 
 
@@ -248,11 +250,12 @@ def _fill_efficiency_and_cost(r, cfg):
 
 
 def _fill_scores(r, cfg):
-    if r["params_b"] and r["avg_tps"]:
-        p = math.log(r["params_b"]) if cfg.goldilocks_mode == "log" else r["params_b"]
-        r["goldilocks"] = p * r["avg_tps"]
+    if r["avg_tps"]:
         fits = r["vram_pct"] is None or r["vram_pct"] <= cfg.goldilocks_max_vram_pct
         r["eligible"] = fits and not (cfg.goldilocks_vram_only and (r["ram_spill_gb"] or 0) > 0)
+        if r["params_b"]:
+            p = math.log(r["params_b"]) if cfg.goldilocks_mode == "log" else r["params_b"]
+            r["goldilocks"] = p * r["avg_tps"]
     # Category scores for the dashboard podium (need speed + VRAM data; the podium only ranks eligible models).
     if not (r["avg_tps"] and r["vram_pct"] is not None):
         return
@@ -484,7 +487,7 @@ def _fill_agent_scores_core(results, cfg):
                 r["agent_longctx_pct"] = agent.lc_value(r, b["lengths"])
         if not pool:
             return
-        ranked = [r for r in pool if r["eligible"]] or pool       # the bar is the best model that can actually be used
+        ranked = [r for r in pool if r.get("eligible")] or pool       # the bar is the best model that can actually be used
         if b["lengths"] and len(b["lengths"]) > 1:
             # v2.4: a model judged on fewer basis lengths (its context fits only 64k) took an easier long-ctx test, so
             # it does not set the bar while models judged on every basis length are there

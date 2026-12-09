@@ -44,12 +44,18 @@ def kv_at_least(label, minimum):
 def _launch(cfg, session, host, model, strata):
     if strata:
         return None, "none"
+    hint = getattr(cfg, "server_name", None) or getattr(cfg, "server_name_detected", None)
     info = host.ram.launch_info() if host is not None else None
     if info:
+        if hint and info.get("engine") == "llama.cpp":
+            from .telemetry.host import detect_launch_engine
+            info["engine"] = detect_launch_engine(info.get("argv") or [], engine_hint=hint)
         return info, "process"
     argv = running_cmd(cfg, session, model)
     if argv:
-        info = parse_launch_args(argv[1:] if argv and not argv[0].startswith("-") else argv)
+        exe = os.path.basename(argv[0]) if argv and not argv[0].startswith("-") else None
+        args = argv[1:] if argv and not argv[0].startswith("-") else argv
+        info = parse_launch_args(args, exe=exe, engine_hint=hint)
         info["pid"] = None
         return info, "/running"
     return None, "none"
@@ -77,20 +83,23 @@ def infer_kv_unified(props, configured_ctx=None, argv_kv_unified=None, argv_para
 
 
 def _apply_launch(r, info):
-    r["offload"] = offload_summary(info) or "none"
-    r["kv_type"] = kv_label(info["ctk"], info["ctv"]) or "f16"        # llama.cpp's default when no flag is given
-    r["flash_attn"] = info["fa"] or "auto"
+    engine = info.get("engine") or "llama.cpp"
+    is_llama = engine == "llama.cpp"
+    r["_launch_engine"] = engine
+    r["offload"] = offload_summary(info) or ("none" if is_llama else "")
+    r["kv_type"] = kv_label(info["ctk"], info["ctv"]) or ("f16" if is_llama else None)
+    r["flash_attn"] = info["fa"] or ("auto" if is_llama else None)
     r["ngl"] = info["ngl"]
     r["n_cpu_moe"] = info["n_cpu_moe"]
-    r["ubatch"] = info["ubatch"] or 512
-    r["batch"] = info["batch"] or 2048
+    r["ubatch"] = info["ubatch"] or (512 if is_llama else None)
+    r["batch"] = info["batch"] or (2048 if is_llama else None)
     r["parallel"] = info["parallel"]
     r["kv_unified"] = info.get("kv_unified")
     if r["kv_unified"] is None and info.get("parallel") not in (None, -1):
         r["kv_unified"] = False         # explicit -np N without -kvu: every slot owns ctx / N
     r["_launch_argv"] = info.get("argv")
     r["mmproj"] = os.path.basename(info["mmproj"]) if info["mmproj"] else None
-    r["jinja"] = info["jinja"]
+    r["jinja"] = info["jinja"] if is_llama else (True if info["jinja"] else None)
     r["override_tensor"] = info["ot"]
 
 
@@ -191,6 +200,8 @@ def collect(cfg, session, host, model, r, strata, warned):
     ident = file_identity(real)
     if ident:
         r["_gguf_identity"] = ident             # computed while /proc/<pid>/root is alive (eval phase runs after unload)
+    if real.lower().endswith((".basalt", ".safetensors", ".bin", ".pt")):
+        return
     try:
         if real not in _CACHE:
             _CACHE[real] = inspect(real)
