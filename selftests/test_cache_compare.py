@@ -158,6 +158,18 @@ def test_compare_combines_runs_and_rescores_together(two_runs, capsys):
     assert rows2[0]["source"].startswith("llama-swap")
 
 
+def test_compare_handles_models_without_params_b(two_runs):
+    cmp, cfg, a, b, _ = two_runs
+    doc = json.loads(b.read_text(encoding="utf-8"))
+    doc["models"][1]["model"] = "Inkling-2-Mini"
+    doc["models"][1]["metadata"]["params_b"] = None
+    doc["models"][1]["metadata"]["active_b"] = None
+    b.write_text(json.dumps(doc), encoding="utf-8")
+    _, rows = cmp.compare_runs(load_config(), [str(a), str(b)])
+    ink = next(r for r in rows if r["model"] == "Inkling-2-Mini")
+    assert ink["params_b"] is None and ink["eligible"] is True and ink["score_agent"] is not None
+
+
 def test_compare_refuses_different_eval_settings_unless_forced(two_runs, capsys):
     cmp, cfg, a, b, _ = two_runs
     doc = json.loads(b.read_text())
