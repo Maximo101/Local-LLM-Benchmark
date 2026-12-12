@@ -213,10 +213,29 @@ def run_longctx(cfg, session, r, ctx, sink=None):
             return _ask(cfg, session, model, prompt, timeout, mt)
         return _ask(cfg, session, model, prompt, timeout, mt, no_think_mode=no_think_mode)
 
+    basis_cfg = getattr(cfg, "agent_longctx_basis", None)
+    if isinstance(basis_cfg, str) and basis_cfg.strip().lower() not in ("", "common", "all"):
+        explicit_basis = {p.strip().lower() for p in basis_cfg.split(",") if p.strip()}
+    elif isinstance(basis_cfg, (list, tuple, set)):
+        explicit_basis = {str(p).strip().lower() for p in basis_cfg if str(p).strip()}
+    else:
+        explicit_basis = None
+    failed_below = False
+
     for n in cfg.longctx_lengths:
         label = LONGCTX_SLOTS[n]
         if ctx and n > ctx:
             notes.append(f"{label}: ctx {ctx // 1024}k too small")
+            continue
+        pass_pct = getattr(cfg, "agent_ctx_pass_pct", 75.0)
+        # Once an earlier length failed AGENT_CTX_PASS_PCT, usable context is already capped below it. Any longer
+        # length outside the explicit scoring basis (and not needed as the only prefill speed metric) cannot change
+        # the Agent score, so skip it to save time on failing models.
+        need_prefill = (n in getattr(cfg, "defer_prefill", ()) and r.get("prefill_depth_tps") is None
+                        and r.get("agent_ttft_s") is None)
+        if failed_below and explicit_basis is not None and label not in explicit_basis and not need_prefill:
+            notes.append(f"{label}: skipped (earlier length below {pass_pct:g}% and not in basis)")
+            print(f"    Long-ctx   {label:<4} skipped (earlier length below {pass_pct:g}% and not in basis)")
             continue
         # Room for the question and the reply. The words -> tokens estimate can be ~1.5% off, so when the test length
         # is the whole loaded context keep 3% back: v2.0 asked for 130,472 tokens at ctx 131,072 and got prompts of
@@ -226,7 +245,6 @@ def run_longctx(cfg, session, r, ctx, sink=None):
             target = ctx - max(1024, int(0.03 * ctx))
         trials, keys = cfg.longctx_trials, cfg.longctx_keys
         extra = getattr(cfg, "longctx_borderline_trials", 0)
-        pass_pct = getattr(cfg, "agent_ctx_pass_pct", 75.0)
         timeout = max(cfg.eval_timeout, n / 100 + 120)
         scores, toks, cached, t0 = [], [], [], now()
         first = None
@@ -299,11 +317,14 @@ def run_longctx(cfg, session, r, ctx, sink=None):
                 notes.append(f"{label}: {round(sum(scores) * keys)}/{len(scores) * keys} is within one code of "
                              f"{pass_pct:g}%, asked {extra * keys} more")
         if scores:
-            r[f"longctx_{label}_pct"] = 100 * avg(scores)
+            pct = 100 * avg(scores)
+            r[f"longctx_{label}_pct"] = pct
             r[f"longctx_{label}_n"] = len(scores) * keys
+            if pct < pass_pct:
+                failed_below = True
             k = f"{avg(toks) / 1024:.0f}k tok" if toks else "? tok"
             reuse = f", prefix reused {max(cached) / 1024:.0f}k" if cached and max(cached) > 1024 else ""
-            print(f"    Long-ctx   {label:<4} {100 * avg(scores):5.1f}%  ({len(scores)} x {keys} keys, {k}, "
+            print(f"    Long-ctx   {label:<4} {pct:5.1f}%  ({len(scores)} x {keys} keys, {k}, "
                   f"{now() - t0:.0f}s, KV {r.get('kv_type') or '?'}{reuse})")
     if no_think_mode == "reasoning_effort":
         notes.append("chat template rejected enable_thinking=false, retried with reasoning_effort=off")

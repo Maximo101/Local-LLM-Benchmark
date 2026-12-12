@@ -977,6 +977,9 @@ class EvalPhase:
                   "deployed under the active rules")
             for r in skipped:
                 print(f"    - {r['model']}: {r['eval_skipped']}")
+        if "gpqa" in self.keys:
+            print("  [note] GPQA Diamond is enabled: never publish eval_details_*.jsonl or results/cache/ "
+                  "(the GPQA authors ask that examples are not revealed online).")
         if self.cache is not None and cfg.eval_cache_refresh:
             print(f"  result cache: refresh (EVAL_RESULT_CACHE=refresh): every question is asked again and the new "
                   f"answers replace the cached ones in {cfg.eval_result_cache_dir}")
@@ -1234,6 +1237,8 @@ class EvalPhase:
         stage_ids = _stage_ids(cfg, self.data, self.stages)
         try:
             with open(self.path, "a", encoding="utf-8") as fh:
+                from ..common import chmod_private
+                chmod_private(self.path, 0o600)
                 written = set()
 
                 def sink(rec):
