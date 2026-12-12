@@ -109,11 +109,11 @@ def test_without_details_the_unpaired_test_is_used_and_noted(cfg):
 
 
 def test_details_found_next_to_the_json_when_the_recorded_path_is_elsewhere(cfg, tmp_path):
-    """The main PC reads the server's results over SMB: the recorded /mnt/user/... path does not exist there."""
+    """When reading results from another machine, the recorded server path does not exist locally."""
     pa, pb, _, _ = F.two_runs(cfg)
     for p in (pa, pb):
         doc = json.loads(p.read_text())
-        doc["artifacts"]["eval_details"] = "/mnt/user/scripts/llama/results/" + \
+        doc["artifacts"]["eval_details"] = "/opt/server/results/" + \
             p.name.replace("benchmark_", "eval_details_").replace(".json", ".jsonl")
         p.write_text(json.dumps(doc))
     _, _, d = rd.diff_runs(cfg, [str(pa), str(pb)])
