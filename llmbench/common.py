@@ -5,6 +5,7 @@ Nothing in here imports another llmbench module, so every other module can depen
 from __future__ import annotations
 
 import bisect
+import os
 import statistics
 import threading
 import time
@@ -109,6 +110,15 @@ def fmt_hms(seconds):
 def fmt_hr_m_s(seconds):
     """36250 -> '10 hr 4 m 10 s' (used for the total time at the end of the run)."""
     return "{} hr {} m {} s".format(*_hms(seconds))
+
+
+def chmod_private(path, mode=0o600):
+    """Best-effort restrictive permissions on sensitive local files (0600) or directories (0700).
+    Silently ignored on filesystems that do not support POSIX modes (Windows, SMB mounts)."""
+    try:
+        os.chmod(path, mode)
+    except OSError:
+        pass
 
 
 # --------------------------------------------------------------------------- #

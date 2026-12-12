@@ -710,7 +710,10 @@ def _fill_ties(results, cfg):
         r["agent_miss_cost"] = round(c, 2) if c is not None else None
     for a, b in zip(ranked, ranked[1:]):
         limit = max([c for c in (a["agent_miss_cost"], b["agent_miss_cost"]) if c is not None], default=None)
-        if limit is not None and a["score_agent"] - b["score_agent"] < limit:
+        gap = a["score_agent"] - b["score_agent"]
+        if limit is not None and gap < limit:
+            a["agent_tie_with"] = b["model"]
+        elif limit == 0.0 and a.get("agent_quality") == 100.0 and b.get("agent_quality") == 100.0 and gap < 0.5:
             a["agent_tie_with"] = b["model"]
 
 
@@ -719,19 +722,21 @@ def tie_lines(results):
     ranked = sorted((r for r in results if r.get("score_agent") is not None and r.get("rank_state") == "ranked"),
                     key=lambda r: -r["score_agent"])
     costs = [r["agent_miss_cost"] for r in ranked if r.get("agent_miss_cost")]
-    if not costs:
+    pairs = [(i, a, ranked[i + 1]) for i, a in enumerate(ranked[:-1]) if a.get("agent_tie_with") == ranked[i + 1]["model"]]
+    if not costs and not pairs:
         return []
     head = (f"Agent score ties: one more missed long-context retrieval costs a model {min(costs):.1f}-{max(costs):.1f} "
-            "points in this run")
-    pairs = [(i, a, ranked[i + 1]) for i, a in enumerate(ranked[:-1]) if a.get("agent_tie_with") == ranked[i + 1]["model"]]
+            "points in this run" if costs else "Agent score ties: adjacent models within the quality tie zone")
     if not pairs:
         return [head + "; no two neighbours are that close."]
     lines = [head + ". Neighbours closer than that are within the noise of the long-context test (pairwise, not "
              "transitive; scores unchanged):"]
     for i, a, b in pairs:
-        lim = max(c for c in (a.get("agent_miss_cost"), b.get("agent_miss_cost")) if c is not None)
+        lim = max((c for c in (a.get("agent_miss_cost"), b.get("agent_miss_cost")) if c is not None), default=0.0)
+        gap = a["score_agent"] - b["score_agent"]
+        why = f"gap {gap:.2f} < {lim:.2f}" if lim > 0 else f"gap {gap:.2f}, both in quality tie zone"
         lines.append(f"  #{i + 1} \u2248 #{i + 2}  {a['model']} {a['score_agent']:.2f} vs {b['model']} "
-                     f"{b['score_agent']:.2f}  (gap {a['score_agent'] - b['score_agent']:.2f} < {lim:.2f})")
+                     f"{b['score_agent']:.2f}  ({why})")
     return lines
 
 

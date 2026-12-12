@@ -138,7 +138,16 @@ def _apply_api_and_path_meta(r, path, *metas):
             r["params_b"] = meta["params_b"]
         if meta.get("active_b") and not r.get("active_b"):
             r["active_b"] = meta["active_b"]
-            r["arch"] = r.get("arch") or "MoE"
+            r["arch"] = "MoE"
+        if meta.get("expert_count") and not r.get("expert_count"):
+            r["expert_count"] = meta["expert_count"]
+            r["arch"] = "MoE"
+        if meta.get("expert_used") and not r.get("expert_used"):
+            r["expert_used"] = meta["expert_used"]
+        if meta.get("n_layers") and not r.get("n_layers"):
+            r["n_layers"] = meta["n_layers"]
+        if meta.get("arch") and (not r.get("arch") or r["arch"] == "Dense"):
+            r["arch"] = meta["arch"]
         if meta.get("n_ctx_train") and not r.get("n_ctx_train"):
             r["n_ctx_train"] = meta["n_ctx_train"]
         if meta.get("file_bytes") and not r.get("gguf_gb"):
@@ -156,6 +165,55 @@ def _apply_api_and_path_meta(r, path, *metas):
             if ab:
                 r["active_b"] = ab
                 r["arch"] = "MoE"
+
+
+def _inspect_sidecar_config(real):
+    """Best-effort metadata from a sibling config.json next to a non-GGUF model file (.basalt / .safetensors).
+    Reads at most 256 KB and never raises."""
+    import json
+    from .scoring import parse_quant
+    cfg_path = os.path.join(os.path.dirname(real), "config.json")
+    try:
+        if not os.path.isfile(cfg_path) or os.path.getsize(cfg_path) > 262_144:
+            return {}
+        with open(cfg_path, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError, TypeError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    out = {}
+    for k in ("num_experts", "num_local_experts", "n_routed_experts", "moe_num_experts"):
+        v = data.get(k)
+        if isinstance(v, int) and not isinstance(v, bool) and v > 1:
+            out["expert_count"] = v
+            out["arch"] = "MoE"
+            break
+    for k in ("num_experts_per_tok", "num_experts_per_token", "top_k"):
+        v = data.get(k)
+        if isinstance(v, int) and not isinstance(v, bool) and 1 <= v <= 64:
+            out["expert_used"] = v
+            break
+    for k in ("num_hidden_layers", "n_layer", "num_layers"):
+        v = data.get(k)
+        if isinstance(v, int) and not isinstance(v, bool) and 1 <= v <= 1024:
+            out["n_layers"] = v
+            break
+    for k in ("max_position_embeddings", "n_positions", "seq_length"):
+        v = data.get(k)
+        if isinstance(v, int) and not isinstance(v, bool) and 512 <= v <= 16_777_216:
+            out["n_ctx_train"] = v
+            break
+    qcfg = data.get("quantization_config")
+    if isinstance(qcfg, dict):
+        for k in ("quant_method", "format", "dtype", "weights"):
+            v = qcfg.get(k)
+            if isinstance(v, str) and v.strip():
+                q = parse_quant(v)
+                if q != "unknown":
+                    out["quant"] = q
+                    break
+    return out
 
 
 def collect(cfg, session, host, model, r, strata, warned):
@@ -201,6 +259,14 @@ def collect(cfg, session, host, model, r, strata, warned):
     if ident:
         r["_gguf_identity"] = ident             # computed while /proc/<pid>/root is alive (eval phase runs after unload)
     if real.lower().endswith((".basalt", ".safetensors", ".bin", ".pt")):
+        if not r.get("gguf_gb"):
+            try:
+                r["gguf_gb"] = os.path.getsize(real) / GB
+            except OSError:
+                pass
+        sidecar = _inspect_sidecar_config(real)
+        if sidecar:
+            _apply_api_and_path_meta(r, None, sidecar)
         return
     try:
         if real not in _CACHE:

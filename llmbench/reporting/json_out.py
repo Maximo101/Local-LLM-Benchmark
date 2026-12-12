@@ -40,11 +40,15 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
+from urllib.parse import urlparse
+
 from ..common import SCHEMA_VERSION, __version__
 from ..config import AUTO_BUDGET, EVAL_SPECS, funnel_stages, think_budget_value
 from .margin import margin_of_error
 
 _SECRETS = {"api_key", "strata_api_key", "ha_token"}
+_REDACT_URLS = ("base_url", "ha_url", "strata_url", "notify_url")
+_REDACT_PATHS = ("output_dir", "eval_cache_dir", "eval_result_cache_dir")
 
 _GROUPS = {
     "metadata": ["params_b", "active_b", "arch", "quant", "offload", "ctx_size"],
@@ -149,15 +153,35 @@ def _model_entry(r):
     return out
 
 
-def _config_snapshot(cfg):
+def _redact_url(v):
+    if not v or not isinstance(v, str):
+        return v
+    scheme = urlparse(v).scheme
+    return f"{scheme}://<redacted>" if scheme else "<redacted>"
+
+
+def _config_snapshot(cfg, redact=False):
     snap = {k: v for k, v in dataclasses.asdict(cfg).items()
             if k not in _SECRETS and k not in ("strata_details", "strata_models_meta", "eval_info", "eval_pools")}
     snap["ha_configured"] = bool(cfg.ha_url and cfg.ha_token and cfg.ha_cpu_entity)
     snap["api_key_set"] = bool(cfg.api_key)
+    if redact:
+        for k in _REDACT_URLS:
+            if snap.get(k):
+                snap[k] = _redact_url(snap[k])
+        if snap.get("ha_cpu_entity"):
+            snap["ha_cpu_entity"] = "<redacted>"
+        for k in _REDACT_PATHS:
+            if snap.get(k):
+                snap[k] = "<redacted>"
+        if snap.get("gguf_search_dirs"):
+            snap["gguf_search_dirs"] = []
+        if snap.get("gguf_path_map"):
+            snap["gguf_path_map"] = []
     return snap
 
 
-def build_report(results, cfg, info):
+def build_report(results, cfg, info, redact=False):
     """`info` carries run-level facts gathered by the CLI: stamp, started/finished (epoch s), hardware, cpu_source,
     mode, status, artifact paths."""
     from ..config import backend_label
@@ -171,19 +195,23 @@ def build_report(results, cfg, info):
                              "since": ds_info.get(key, {}).get("since")}
     started, finished = info.get("started"), info.get("finished")
     iso = lambda t: datetime.fromtimestamp(t).astimezone().isoformat(timespec="seconds") if t else None
+    artifacts = info.get("artifacts", {})
+    if redact and isinstance(artifacts, dict):
+        artifacts = {k: (Path(v).name if isinstance(v, (str, Path)) and v else v) for k, v in artifacts.items()}
     return {
         "schema_version": SCHEMA_VERSION,
         "tool": {"name": "Local-LLM-Benchmark", "version": __version__},
         "run": {"id": info.get("stamp"), "started_at": iso(started), "finished_at": iso(finished),
                 "duration_s": round(finished - started, 1) if started and finished else None,
                 "status": info.get("status", "complete"), "mode": info.get("mode"),
-                "backend": cfg.backend, "backend_name": backend_label(cfg), "base_url": cfg.base_url,
+                "backend": cfg.backend, "backend_name": backend_label(cfg),
+                "base_url": _redact_url(cfg.base_url) if redact else cfg.base_url,
                 "models_total": len(results), "models_ok": sum(r["status"] == "ok" for r in results),
                 "timing": run_timing(results, info)},
         "host": {"hardware": info.get("hardware"), "platform": platform.platform(),
                  "python": sys.version.split()[0], "gpu_backend": cfg.gpu_backend_used,
                  "cpu_power_source": info.get("cpu_source")},
-        "config": _config_snapshot(cfg),
+        "config": _config_snapshot(cfg, redact=redact),
         "evaluation": ({"enabled": True, "profile": cfg.eval_profile, "seed": cfg.eval_seed,
                         "temperature": "server" if cfg.eval_temperature is None else cfg.eval_temperature,
                         "server_sampling_models": cfg.eval_server_sampling or None,
@@ -214,7 +242,7 @@ def build_report(results, cfg, info):
                                           "kv_action": cfg.longctx_kv_action} if cfg.eval_longctx else None),
                         "datasets": datasets} if datasets else {"enabled": False, "datasets": {}}),
         "budget": cfg.budget,
-        "artifacts": info.get("artifacts", {}),
+        "artifacts": artifacts,
         "models": [_model_entry(r) for r in results],
     }
 
@@ -250,9 +278,9 @@ def json_paths(cfg, stamp):
     return cfg.output_dir / f"benchmark_{stamp}.json", cfg.output_dir / "results.json"
 
 
-def write_json(results, cfg, info, stamp):
+def write_json(results, cfg, info, stamp, redact=False):
     """Returns (per-run path, results.json path)."""
-    doc = _clean(build_report(results, cfg, info))
+    doc = _clean(build_report(results, cfg, info, redact=redact))
     text = json.dumps(doc, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
     per_run, latest = json_paths(cfg, stamp)
     _atomic_write(per_run, text)

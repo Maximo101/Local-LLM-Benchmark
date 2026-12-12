@@ -335,8 +335,12 @@ class ResultCache:
                 line["rkey"] = rkey
                 self._rkey.setdefault(fp, {})[rkey] = rec
             self.root.mkdir(parents=True, exist_ok=True)
-            with open(self._path(model, fp), "a", encoding="utf-8") as fh:
+            from ..common import chmod_private
+            chmod_private(self.root, 0o700)
+            p = self._path(model, fp)
+            with open(p, "a", encoding="utf-8") as fh:
                 fh.write(json.dumps(line, ensure_ascii=False, default=str) + "\n")
+            chmod_private(p, 0o600)
 
     def count(self, model, fp):
         with self._lock:
@@ -355,7 +359,10 @@ class ResultCache:
             if not lines:
                 return 0
             self.root.mkdir(parents=True, exist_ok=True)
+            from ..common import chmod_private
+            chmod_private(self.root, 0o700)
             dst.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            chmod_private(dst, 0o600)
             self._mem.pop(new_fp, None)
             self._alt.pop(new_fp, None)
             self._rkey.pop(new_fp, None)
