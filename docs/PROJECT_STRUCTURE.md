@@ -95,7 +95,7 @@ and `--estimate` work from anywhere that can read the files or reach the server.
 | `--demo` | synthetic rows from `diagnostics.demo_results()` | output to `results/demo/` only |
 | normal run, `--speed-only`, `--evals-only`, `--resume [RUN]` | `cli._run()` (section 4) | |
 
-Run modifiers: `--models`, `--exclude`, `--profile`, `--output-dir` (these set env vars), `--env FILE`, `--force`.
+Run modifiers: `--models`, `--exclude`, `--profile`, `--output-dir` (these set env vars), `--env FILE`, `--force`, `--redact`.
 
 Exit codes: 0 complete, 2 partial (internal error, results kept), 130 Ctrl+C / SIGTERM / Stop, 1 could not run.
 
@@ -303,6 +303,7 @@ Helpers other tests import: `test_pipeline.run_cli`, `test_concurrency_funnel.se
 | settings (`.env.example`, envspec, defaults) | `test_envspec.py`, `test_defaults.py` |
 | secondary / multi-engine detection, non-GGUF quants | `test_secondary_engine.py` |
 | review batch 3 (F6, F7, F10, per_layer_token_embd) | `test_review_batch3.py` |
+| security hardening, `--redact`, Basalt sidecar/cache-hit, long-ctx early-skip, tie-zone | `test_hardening_and_basalt.py` |
 | dashboard, settings page | `test_dashboard.py`, `test_ui.py` |
 | resume, outage, status, lock, timing | `test_resume_outage.py` |
 | pause, thermal guard | `test_pause.py` |
