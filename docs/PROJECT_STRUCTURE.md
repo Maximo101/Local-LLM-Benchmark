@@ -20,13 +20,13 @@ documentation. Function names are stable and line numbers are not, so find code 
 | `llmbench/` | yes | the package (section 5) |
 | `selftests/` | yes | test suite with mocks (section 8) |
 | `.env.example` | yes | THE documented list of settings (three PARTs); parsed by `envspec.py` |
-| `README.md`, `LICENSE.txt` (MIT), `RELEASE_NOTES_v*.md` | yes | docs |
+| `README.md`, `LICENSE.txt` (MIT) | yes | docs |
 | `requirements.txt`, `requirements-dev.txt` | yes | dependencies |
 | `assets/` | yes (on GitHub) | dashboards linked from the README (`demo_dashboard.html`, `5070_benchmark_dashboard.html`, `5070ti_benchmark_dashboard.html`); not in the project archive, so don't delete it on import |
 | `docs/PROJECT_STRUCTURE.md` | yes | this map (the only file in `docs/`) |
-| `.gitignore` | yes | secrets, `results/`, `tests/`, `configs/*.env`, venvs, `*.pyc`, `benchmark_dashboard.html`, `benchmark_compare.html` |
+| `.gitignore` | yes | secrets, `results/`, `tests/`, `configs/*.env`, venvs, `*.pyc`, `benchmark_dashboard.html`, `benchmark_compare.html`, `RELEASE_NOTES_*.md` |
 | `.env`, `.env.bak`, `configs/*.env` | **no** | the owner's settings and tokens; never read or print |
-| `results/`, `tests/` | **no** | run outputs and cache; HF dataset cache |
+| `results/`, `tests/`, `RELEASE_NOTES_*.md` | **no** | run outputs and cache; HF dataset cache; local-only release notes (used to draft GitHub Release descriptions) |
 
 ## 1. What it is
 
@@ -274,7 +274,7 @@ stamps, so it leaves them.
 | CLI flag | `cli._parser()` and dispatch in `main()`; README usage; this file's section 3. |
 | Settings page | `ui/server.py` and `ui/settings.html`. |
 | Agent navigation | this file (`docs/PROJECT_STRUCTURE.md`); keep it in step with layout, flags and outputs. The agent rules (`AGENTS.md`, outside the repo) point here. |
-| Release | bump `common.__version__` (only when asked), add `RELEASE_NOTES_vX.md`, README credits, conventional commits (docs/licences in their own commit). |
+| Release | bump `common.__version__` (only when asked), draft `RELEASE_NOTES_vX.md` locally (gitignored; used for the GitHub Release description, with older notes archived outside the repo), README credits, conventional commits (docs/licences in their own commit). |
 
 ## 8. Tests
 
