@@ -43,3 +43,6 @@ references/
 
 # Offline bundles and backups
 *.zip
+
+# Release notes stay local (used to draft GitHub Release descriptions, never uploaded to the repo)
+RELEASE_NOTES_*.md
