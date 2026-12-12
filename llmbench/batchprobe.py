@@ -200,7 +200,10 @@ def batch_probe(cfg):
     out = []
     cfg.output_dir.mkdir(parents=True, exist_ok=True)
     stamp = f"{datetime.now():%Y%m%d_%H%M%S}"
-    det = open(cfg.output_dir / f"batch_probe_{stamp}_details.jsonl", "a", encoding="utf-8")
+    det_path = cfg.output_dir / f"batch_probe_{stamp}_details.jsonl"
+    det = open(det_path, "a", encoding="utf-8")
+    from .common import chmod_private
+    chmod_private(det_path, 0o600)
 
     def sink(rec):
         det.write(json.dumps(rec, ensure_ascii=False, default=str) + "\n")

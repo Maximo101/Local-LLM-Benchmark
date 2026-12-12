@@ -342,6 +342,25 @@ def extract_model_meta(entry) -> dict:
                 if isinstance(val, (int, float)) and not isinstance(val, bool) and val >= 100_000_000:
                     out["file_bytes"] = int(val)
                     break
+        if "expert_count" not in out:
+            for k in ("expert_count", "num_experts", "num_local_experts", "n_routed_experts"):
+                val = box.get(k)
+                if isinstance(val, int) and not isinstance(val, bool) and val > 1:
+                    out["expert_count"] = val
+                    out.setdefault("arch", "MoE")
+                    break
+        if "expert_used" not in out:
+            for k in ("expert_used", "num_experts_per_tok", "top_k"):
+                val = box.get(k)
+                if isinstance(val, int) and not isinstance(val, bool) and 1 <= val <= 64:
+                    out["expert_used"] = val
+                    break
+        if "n_layers" not in out:
+            for k in ("n_layers", "num_hidden_layers", "n_layer"):
+                val = box.get(k)
+                if isinstance(val, int) and not isinstance(val, bool) and 1 <= val <= 1024:
+                    out["n_layers"] = val
+                    break
     return out
 
 

@@ -363,7 +363,7 @@ def _write_outputs(args, cfg, st, stamp, info, evals_only):
             info["finished"] = now()
             per_run, latest = json_paths(cfg, stamp)
             artifacts["json"], artifacts["json_latest"] = str(per_run), str(latest)     # listed inside the file itself
-            write_json(results, cfg, info, stamp)
+            write_json(results, cfg, info, stamp, redact=getattr(args, "redact", False))
             return [f"JSON:      {latest}"]
         return []
 
@@ -595,7 +595,23 @@ def lock_info(cfg_or_dir):
 def run_lock(cfg, log_path, exclusive=False, force=False):
     """v2.3: mark this run in OUTPUT_DIR so the settings page sees it (and can stop it), wherever it was started.
     v2.3.1: with `exclusive` (a run that measures speed) another live run stops this one, unless --force: two runs on
-    one GPU make each other's timings meaningless. Other runs are still only warned."""
+    one GPU make each other's timings meaningless. Other runs are still only warned.
+    Uses atomic O_EXCL creation first to prevent two simultaneous starts from racing on the lock file."""
+    p = cfg.output_dir / LOCK_NAME
+    payload = json.dumps({"pid": os.getpid(), "started": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                          "log": str(log_path) if log_path else None, "argv": sys.argv[1:],
+                          "host": status.hostname()})
+    try:
+        fd = os.open(str(p), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        try:
+            os.write(fd, payload.encode("utf-8"))
+        finally:
+            os.close(fd)
+        return p
+    except FileExistsError:
+        pass
+    except OSError:
+        return None
     other = lock_info(cfg)
     if other and (other.get("remote") or int(other.get("pid", 0)) != os.getpid()):
         where = f" on {other['host']}" if other.get("remote") else ""
@@ -603,14 +619,22 @@ def run_lock(cfg, log_path, exclusive=False, force=False):
         if exclusive and not force:
             sys.exit(f"[error] {what}: two runs on one GPU disturb each other's measurements, so this one was not "
                      "started. Stop the other run (the settings page, or Ctrl+C where it runs), or add --force to "
-                     f"start anyway. If that run is gone, delete {cfg.output_dir / LOCK_NAME}.")
+                     f"start anyway. If that run is gone, delete {p}.")
         print(f"[warn] {what}: two runs on one GPU disturb each other's measurements")
-    p = cfg.output_dir / LOCK_NAME
+    # Lock file already exists (stale, own pid, non-exclusive, or --force): replace atomically.
+    tmp = cfg.output_dir / f"{LOCK_NAME}.{os.getpid()}.tmp"
     try:
-        p.write_text(json.dumps({"pid": os.getpid(), "started": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-                                 "log": str(log_path) if log_path else None, "argv": sys.argv[1:],
-                                 "host": status.hostname()}), encoding="utf-8")
+        fd = os.open(str(tmp), os.O_CREAT | os.O_TRUNC | os.O_WRONLY, 0o600)
+        try:
+            os.write(fd, payload.encode("utf-8"))
+        finally:
+            os.close(fd)
+        os.replace(tmp, p)
     except OSError:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
         return None
     return p
 
@@ -673,6 +697,9 @@ def _parser():
     ap.add_argument("--force", action="store_true",
                     help="with --compare: combine runs even when their eval settings differ; with --forget-run: really remove; with a run: start "
                          "although another benchmark run is still going")
+    ap.add_argument("--redact", action="store_true",
+                    help="redact local URLs, Home Assistant entity names, and host filesystem paths in exported JSON "
+                         "(keeps all scores and model metrics intact for sharing)")
     ap.add_argument("--pause", action="store_true",
                     help="ask the run that is going in OUTPUT_DIR to pause: it finishes its current model (speed test) "
                          "or the requests in flight (evals), then waits. `--resume` carries it on. (The settings page "

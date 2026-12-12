@@ -101,8 +101,11 @@ def cache_test(cfg, session, gpu, host, ha, model) -> dict:
     cold = measure(cfg, session, gpu, host, ha, model, text, 16, cfg.timeout_logic, cache=True)
     warm = measure(cfg, session, gpu, host, ha, model, text + "\n\nNow list three keywords.", 16,
                    cfg.timeout_logic, cache=True)
-    reused, fresh = warm["cache_n"] or 0, warm["prompt_n"] or 0
-    hit = 100 * reused / (reused + fresh) if reused + fresh else None
+    if warm["cache_n"] is None:
+        hit = None
+    else:
+        reused, fresh = warm["cache_n"] or 0, warm["prompt_n"] or 0
+        hit = 100 * reused / (reused + fresh) if reused + fresh else None
     speed = cold["ttft_ms"] / warm["ttft_ms"] if cold["ttft_ms"] and warm["ttft_ms"] else None
     return {"hit": hit, "speedup": speed}
 
@@ -456,6 +459,9 @@ def _bench_model(cfg, session, gpu, host, ha, model, unload_state) -> dict:
             r["error"] = f"{label}: {e}\n  hint: {why}"
         return r
     _summarise(r, runs, cache_runs, base)
+    if (r.get("tps_spread_pct") or 0) >= 20.0:
+        print(f"    [note] wide generation speed spread ({r['tps_spread_pct']:.1f}% across {cfg.runs} runs): "
+              "cold-to-warm paging or thermal/offload variance may be present")
     tpw = tokens_per_word(runs, cfg.tech_prompt)
     over = template_overhead(runs, tpw, cfg.tech_prompt)
     r["prompt_overhead_tokens"] = over
