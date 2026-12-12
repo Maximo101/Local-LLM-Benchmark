@@ -682,9 +682,14 @@ class Handler(BaseHTTPRequestHandler):
                            "UI_TOKEN in .env.</p>", ctype="text/html")
             return None
         if post:
+            host = self.headers.get("Host")
             origin = self.headers.get("Origin")
-            if origin and origin.rstrip("/") != f"http://{self.headers.get('Host')}":
+            if origin and origin.rstrip("/") not in (f"http://{host}", f"https://{host}"):
                 self._err(403, "cross-origin request refused")
+                return None
+            fetch_site = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
+            if fetch_site and fetch_site not in ("same-origin", "none"):
+                self._err(403, "cross-site request refused")
                 return None
             if self.headers.get("X-LLMB-UI") != "1" or "application/json" not in (self.headers.get("Content-Type") or ""):
                 self._err(403, "requests must come from the settings page")
