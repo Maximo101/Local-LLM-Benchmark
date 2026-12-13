@@ -117,10 +117,10 @@ To use a different backend, simply update your environment variables or configur
 
 * **Python 3.9+**
 * **An NVIDIA GPU, and the script must run on the machine that hosts it.** GPU telemetry comes from the local NVIDIA driver (NVML, or `nvidia-smi` as a fallback). Evaluation-only runs (`--evals-only`) work from any machine that can reach the API.
-* **llama-swap** running and reachable over HTTP.
+* **An OpenAI-compatible inference server** running and reachable over HTTP (such as [llama-swap](https://github.com/mostlygeek/llama-swap), [Basalt](https://github.com/jesdga95/basalt), `llama.cpp` / `llama-server`, Strata, Ollama, LM Studio, or vLLM).
 * **CPU power (optional):** RAPL energy counters (Intel, and AMD on Linux 5.8+). Reading them usually needs root. A Home Assistant power sensor can be used as a fallback.
 * **Docker (needed for the code datasets):** Used to sandbox model-written code (HumanEval, MBPP, LiveCodeBench). Without Docker the run stops with an explanation; set `EVAL_CODE_SANDBOX=subprocess` to accept running generated code as your user in a restricted subprocess, which is not a security boundary. That subprocess has no network (`unshare -rn`), a process limit, and every process the program starts is killed when it ends or times out, also one that left with `setsid()`; where `unshare -rn` is not allowed (for example AppArmor on Ubuntu / Kubuntu) the run stops unless you also set `EVAL_CODE_SANDBOX_ALLOW_NETWORK=true`. With `unshare` each program has its own process limit; without it the limit is shared by all of your user's processes, so programs are then graded one at a time to keep one program from pushing another over the limit.
-* **llama-server slots (only if you use `EVAL_CONCURRENCY` > 1):** `-np N` with N at least `EVAL_CONCURRENCY`, and preferably `--kv-unified` so every request keeps the full context. See [Batched evaluation](#batched-evaluation-eval_concurrency).
+* **Concurrent slots (only if you use `EVAL_CONCURRENCY` > 1):** Your server must support at least `EVAL_CONCURRENCY` parallel requests (for `llama-server`, set `-np N` with N at least `EVAL_CONCURRENCY`, and preferably `--kv-unified` so every request keeps the full context). See [Batched evaluation](#batched-evaluation-eval_concurrency).
 
 ## 🔬 Installation
 
@@ -388,17 +388,6 @@ EVAL_PROFILE=funnel        # funnel (recommended) or one of the profiles above  
 * For an empty value on an active line write `KEY=""`. With python-dotenv, `KEY=   # comment` reads the comment as the value.
 * `true`/`false` also accept `1/0`, `yes/no`, `on/off`. Anything else, such as a typo like `tue`, is read as **false**.
 * A value set in the shell environment wins over `.env`. If a key appears twice in `.env`, the last line wins.
-
-### Settings renamed in v2.3.5
-
-The endpoint settings are named for what they are, not for the products first tested with. The old names still work (a one-line note is printed, `--check-env` lists them, and the settings page renames them when you save), so an existing `.env`, favourite or container environment keeps running. If both are set, the new name wins.
-
-| Old | New |
-| --- | --- |
-| `LLAMA_SWAP_URL`, `LLAMA_SWAP_API_KEY` | `SERVER_URL`, `SERVER_API_KEY` |
-| `STRATA_URL` (and the older `STRATA_SWAP_URL`), `STRATA_API_KEY`, `STRATA_MODEL`, `STRATA_PARAMS_B`, `STRATA_ACTIVE_B`, `STRATA_QUANT`, `STRATA_CTX` | `SECONDARY_URL`, `SECONDARY_API_KEY`, `SECONDARY_MODEL`, `SECONDARY_PARAMS_B`, `SECONDARY_ACTIVE_B`, `SECONDARY_QUANT`, `SECONDARY_CTX` |
-
-Names inside result files (`strata_api_key`, `strata_details`, column names) are unchanged, so older results still reload and compare. `--probe-strata` keeps its name.
 
 ### Checking your `.env` after an update
 
