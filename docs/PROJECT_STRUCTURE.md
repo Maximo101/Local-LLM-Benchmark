@@ -10,7 +10,7 @@ documentation. Function names are stable and line numbers are not, so find code 
 - Coding agent: Google Antigravity. Its rules file (`AGENTS.md`) and workflows live in the maintainer's workspace
   folder, one level above this repo, together with private notes. They are not part of the repo. All paths in this
   map are relative to the repo root. Cline files (`.clinerules/`, `.clineignore`) are retired.
-- Last updated: 2026-12-08 (v2.4.7: multi-engine auto-detection, non-GGUF quantisation formats, review batch 3 fixes).
+- Last updated: 2026-12-14 (v2.4.7: multi-engine auto-detection, non-GGUF quantisation, `--redact`, `estimate.py` direct `/props` & slot/ctx invalidation, `--diff-runs` UI, PID-namespace sandbox, CI).
 
 ## 0. Repository files (root)
 
@@ -20,7 +20,8 @@ documentation. Function names are stable and line numbers are not, so find code 
 | `llmbench/` | yes | the package (section 5) |
 | `selftests/` | yes | test suite with mocks (section 8) |
 | `.env.example` | yes | THE documented list of settings (three PARTs); parsed by `envspec.py` |
-| `README.md`, `LICENSE.txt` (MIT) | yes | docs |
+| `README.md`, `LICENSE` (MIT) | yes | docs |
+| `.github/workflows/ci.yml` | yes | GitHub Actions CI (`pytest selftests/` + `--demo` with Node on PATH) |
 | `requirements.txt`, `requirements-dev.txt` | yes | dependencies |
 | `assets/` | yes (on GitHub) | dashboards linked from the README (`demo_dashboard.html`, `5070_benchmark_dashboard.html`, `5070ti_benchmark_dashboard.html`); not in the project archive, so don't delete it on import |
 | `docs/PROJECT_STRUCTURE.md` | yes | this map (the only file in `docs/`) |
@@ -172,10 +173,11 @@ a run JSON use `tool.version`, never `tool.name`.
 - `longctx.py`: needle haystack, `run_longctx`, `borderline`.
 - `sandbox.py` + `sandbox_runner.py`: run model-written code (Docker or restricted subprocess). `sandbox_runner.py`
   executes INSIDE the sandbox and is never imported by the tool.
-  Subprocess mode: `unshare -rn` required unless `EVAL_CODE_SANDBOX_ALLOW_NETWORK=true`; the runner is a child
-  subreaper with RLIMIT_NPROC (own count under `unshare -r`); without a user namespace the limit is per user, so
-  `run_in_sandbox` grades programs one at a time (`_SHARED_NPROC_LOCK`). Tests that need the opt-in use the
-  `sandbox_network_opt_in` fixture (`selftests/conftest.py`, not autouse).
+  Subprocess mode: `unshare -rnpf --mount-proc --kill-child` when supported (else `unshare -rn`; required unless
+  `EVAL_CODE_SANDBOX_ALLOW_NETWORK=true`); the runner is a child subreaper with RLIMIT_NPROC (own count under
+  `unshare -r`); without a user namespace the limit is per user, so `run_in_sandbox` grades programs one at a time
+  (`_SHARED_NPROC_LOCK`). Tests that need the opt-in use the `sandbox_network_opt_in` fixture (`selftests/conftest.py`,
+  not autouse).
 - `cache.py`: per-question `ResultCache`, `model_fingerprint`, `question_key`, `budget_free_key`, `fits_budget`,
   `GRADER_VERSION`, `SanityCheck`, `build_changes`. Per-dataset `DATASET_GRADER_VERSION` (LiveCodeBench 2.1.2).
   v2.4.5: the question / budget-free / response keys hold only what changes the REPLY; `grading_key` (grader version
@@ -220,9 +222,9 @@ a run JSON use `tool.version`, never `tool.name`.
 - `diagnostics.py`: `--demo`, `--check`.
 
 **Settings page (`ui/`)**
-- `ui/server.py`: stdlib HTTP, token, `/api/*` routes in `do_GET` / `do_POST`, `DATASET_ROWS`, starts detached runs,
-  `serve()`.
-- `ui/settings.html`: page JS.
+- `ui/server.py`: stdlib HTTP, token, `/api/*` routes in `do_GET` / `do_POST`, `DATASET_ROWS`, `/dashboard`, `/compare`,
+  `/diff` (sandboxed with `DASH_CSP`), starts detached runs, `serve()`.
+- `ui/settings.html`: page JS (includes `--compare` and `--diff-runs` controls using the server-listed runs).
 - The page runs fixed commands only and takes no file paths.
 
 ## 6. Data flow: inputs and outputs
@@ -311,8 +313,6 @@ Helpers other tests import: `test_pipeline.run_cli`, `test_concurrency_funnel.se
 Also run `python benchmark.py --demo` before handing over.
 
 Not testable here: GPU/NVML/RAPL, real llama-server restarts, Docker, Hugging Face downloads.
-
-Known flake: `test_ui.py::test_run_lock` (passes alone).
 
 ## 9. Invariants (do not break)
 
