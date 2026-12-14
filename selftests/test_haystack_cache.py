@@ -105,6 +105,89 @@ def test_estimate_sees_stale_builds():
     assert build == "b12407" and stale == {"a": "b12316"}
 
 
+def test_estimate_loaded_props_direct_fallback(monkeypatch):
+    """Basalt / direct llama-server returns 404 on /running; loaded_props falls back to direct /props."""
+    class _Resp:
+        def __init__(self, code, data=None):
+            self.status_code, self._data = code, data
+        def json(self):
+            return self._data
+
+    class _Sess:
+        def get(self, url, timeout=5):
+            if url.endswith("/running"):
+                return _Resp(404)
+            if url.endswith("/props"):
+                return _Resp(200, {
+                    "build_info": "basalt 0.7.3",
+                    "model_alias": "Qwen4-35B-A3B",
+                    "total_slots": 4,
+                    "default_generation_settings": {"n_ctx": 131072},
+                })
+            return _Resp(404)
+
+    from types import SimpleNamespace
+    monkeypatch.setattr("llmbench.client.make_session", lambda cfg, kind: _Sess())
+    cfg = SimpleNamespace(base_url="http://127.0.0.1:8080", backend="llama-swap")
+    live = estimate.loaded_props(cfg)
+    assert "Qwen4-35B-A3B" in live
+    assert estimate.current_build(cfg, live=live) == "basalt 0.7.3"
+    hist = {"Qwen4-35B-A3B": {"build_info": "basalt 0.7.2", "parallel": 1, "ctx_size": 131072}}
+    build, stale = estimate.stale_builds(cfg, ["Qwen4-35B-A3B"], hist, live=live)
+    assert build == "basalt 0.7.3" and stale == {"Qwen4-35B-A3B": "basalt 0.7.2"}
+
+
+def test_estimate_stale_props_slots_and_ctx():
+    hist = {
+        "m_slots": {"parallel": 1, "ctx_size": 131072},
+        "m_ctx": {"parallel": 4, "ctx_size": 65536},
+        "m_both": {"parallel": 1, "ctx_size": 65536},
+        "m_same": {"parallel": 4, "ctx_size": 131072},
+        "m_unloaded": {"parallel": 1, "ctx_size": 131072},
+    }
+    live = {
+        "m_slots": {"total_slots": 4, "default_generation_settings": {"n_ctx": 131072}},
+        "m_ctx": {"total_slots": 4, "default_generation_settings": {"n_ctx": 131072}},
+        "m_both": {"total_slots": 4, "default_generation_settings": {"n_ctx": 131072}},
+        "m_same": {"total_slots": 4, "default_generation_settings": {"n_ctx": 131072}},
+    }
+    got = estimate.stale_props(list(hist), hist, live)
+    assert got == {
+        "m_slots": ["slots 1 -> 4"],
+        "m_ctx": ["ctx 65536 -> 131072"],
+        "m_both": ["slots 1 -> 4", "ctx 65536 -> 131072"],
+    }
+
+
+def test_estimate_zeros_cache_on_stale_props(tmp_path, monkeypatch, capsys):
+    from llmbench.config import load_config
+    for k, v in {"OUTPUT_DIR": str(tmp_path), "EVAL_PROFILE": "moderate",
+                 "EVAL_DATASETS": "mmlu_pro", "EVAL_LONGCTX": "false",
+                 "EVAL_RESULT_CACHE": "true", "RUN_EVAL_TESTS": "true"}.items():
+        monkeypatch.setenv(k, v)
+    cfg = load_config()
+    cfg.eval_datasets = ("mmlu_pro",)
+    hist = {
+        "ModelA": {"build_info": "basalt 0.7.3", "parallel": 1, "ctx_size": 131072, "avg_tps": 300.0},
+        "ModelB": {"build_info": "basalt 0.7.3", "parallel": 1, "ctx_size": 131072, "avg_tps": 300.0},
+    }
+    monkeypatch.setattr(estimate, "_history", lambda c: hist)
+    monkeypatch.setattr(estimate, "_models", lambda c, h: (["ModelA", "ModelB"], "server"))
+    monkeypatch.setattr(estimate, "_probe", lambda c: {})
+    monkeypatch.setattr(estimate, "cached_answers", lambda c: {"ModelA": {"mmlu_pro": 43}, "ModelB": {"mmlu_pro": 43}})
+    monkeypatch.setattr(estimate, "loaded_props", lambda c: {
+        "ModelA": {"build_info": "basalt 0.7.3", "total_slots": 4, "default_generation_settings": {"n_ctx": 131072}},
+    })
+    estimate.estimate(cfg, brief=False)
+    out = capsys.readouterr().out
+    assert "[warn] live server config changed (ModelA: slots 1 -> 4)" in out
+    assert "any other unloaded models with changed slots/context will also re-run" in out
+    assert "0/43" in out and "43/43" in out
+    estimate.estimate(cfg, brief=True)
+    brief_out = capsys.readouterr().out
+    assert "live server config changed (ModelA: slots 1 -> 4)" in brief_out
+
+
 def test_irrelevance_wording_is_kept():
     it = next(i for i in build_items() if i["id"].startswith("tool-irrelevance"))
     call = toolcall.encode_reply("", [{"function": {"name": it["tools"][0]["function"]["name"], "arguments": "{}"}}])

@@ -358,34 +358,94 @@ def _models(cfg, history):
     return sorted(history), "history (server not reachable)"
 
 
-def current_build(cfg):
-    """v2.3.7: the llama.cpp build the server runs now, read from a model llama-swap already has loaded (/running, then
-    that model's /props), so nothing is loaded for it. None when no model is loaded or the server is not reachable."""
-    if getattr(cfg, "backend", None) == "strata":
-        return None
+def loaded_props(cfg):
+    """Live /props for any model(s) the server already has loaded, without loading or swapping anything.
+    Tries llama-swap's /running first, then falls back to direct /props (Basalt, llama-server, Strata).
+    Returns {model_name_or_empty: props_dict} or {} when nothing is loaded or the server is unreachable."""
+    if not cfg or not getattr(cfg, "base_url", None):
+        return {}
     from .client import get_props, make_session
+    strata = getattr(cfg, "backend", None) == "strata"
+    out = {}
     try:
-        s = make_session(cfg, "llama-swap")
-        j = s.get(cfg.base_url + "/running", timeout=5).json()
-        for e in (j.get("running", []) if isinstance(j, dict) else j or []):
-            m = e.get("model") if isinstance(e, dict) else None
-            if m:
-                b = get_props(cfg, s, m).get("build_info")
-                if b:
-                    return b
+        s = make_session(cfg, "strata" if strata else "llama-swap")
     except Exception:
-        return None
+        return {}
+    if not strata:
+        try:
+            r = s.get(cfg.base_url + "/running", timeout=5)
+            if r.status_code == 200:
+                j = r.json()
+                for e in (j.get("running", []) if isinstance(j, dict) else j or []):
+                    m = e.get("model") if isinstance(e, dict) else None
+                    if m:
+                        p = get_props(cfg, s, m)
+                        if p:
+                            out[m] = p
+        except Exception:
+            pass
+    if not out:
+        try:
+            r = s.get(cfg.base_url + "/props", timeout=5)
+            if r.status_code == 200:
+                p = r.json()
+                if isinstance(p, dict) and p:
+                    name = p.get("model_alias") or (getattr(cfg, "strata_model", "") if strata else "") or ""
+                    out[name] = p
+        except Exception:
+            pass
+    return out
+
+
+def current_build(cfg, live=None):
+    """v2.3.7+: the server/engine build running now, read from a model the server already has loaded (/running or
+    direct /props for Basalt/llama-server), so nothing is loaded for it. None when unavailable."""
+    live = loaded_props(cfg) if live is None else live
+    for p in (live or {}).values():
+        b = (p or {}).get("build_info")
+        if b:
+            return b
     return None
 
 
-def stale_builds(cfg, models, history, build=None):
+def stale_builds(cfg, models, history, build=None, live=None):
     """-> (current build, {model: build of its last results}) for models whose last results came from another
-    llama.cpp build. The build is part of every model's result-cache fingerprint, so their cache will not match."""
-    build = build or current_build(cfg)
+    server/engine build. The build is part of every model's result-cache fingerprint, so their cache will not match."""
+    build = build or current_build(cfg, live=live)
     if not build:
         return None, {}
     return build, {m: history[m]["build_info"] for m in models
                    if (history.get(m) or {}).get("build_info") and history[m]["build_info"] != build}
+
+
+def stale_props(models, history, live):
+    """-> {model: [change descriptions]} for currently loaded models whose live /props total_slots or n_ctx differ
+    from their last results (both are part of the result-cache fingerprint, so their cache will not match)."""
+    out = {}
+    for m in models:
+        p = (live or {}).get(m)
+        h = (history or {}).get(m)
+        if not p or not h:
+            continue
+        diffs = []
+        live_slots, prev_slots = p.get("total_slots"), h.get("parallel")
+        if live_slots and prev_slots:
+            try:
+                if int(live_slots) != int(prev_slots):
+                    diffs.append(f"slots {int(prev_slots)} -> {int(live_slots)}")
+            except (TypeError, ValueError):
+                pass
+        live_ctx = (p.get("default_generation_settings") or {}).get("n_ctx")
+        prev_ctx = h.get("ctx_size")
+        if live_ctx and prev_ctx:
+            try:
+                if int(live_ctx) != int(prev_ctx):
+                    diffs.append(f"ctx {int(prev_ctx)} -> {int(live_ctx)}")
+            except (TypeError, ValueError):
+                pass
+        if diffs:
+            out[m] = diffs
+    return out
 
 
 def estimate(cfg, brief=False, done=None):
@@ -415,12 +475,20 @@ def estimate(cfg, brief=False, done=None):
     total_full = sum(sum(v for k, v in e.items() if not k.startswith("_")) for e in per.values())
     mode = cache_mode(cfg) if cfg.run_eval_tests else "false"
     cache = cached_answers(cfg) if cfg.run_eval_tests else {}
-    build, stale = stale_builds(cfg, models, history) if cfg.run_eval_tests and mode == "true" else (None, {})
-    for m in stale:                       # v2.3.7: a llama.cpp update means a new fingerprint, so nothing is reused
+    live = loaded_props(cfg) if cfg.run_eval_tests and mode == "true" else {}
+    build, stale = stale_builds(cfg, models, history, live=live) if cfg.run_eval_tests and mode == "true" else (None, {})
+    props_stale = stale_props(models, history, live) if cfg.run_eval_tests and mode == "true" else {}
+    for m in stale:                       # v2.3.7: a build update means a new fingerprint, so nothing is reused
+        cache.pop(m, None)
+    for m in props_stale:                 # slots or n_ctx changed in live /props -> new fingerprint, not reused
         cache.pop(m, None)
     olds = sorted(set(stale.values()))
-    stale_txt = (f"llama.cpp build changed ({', '.join(olds)} -> {build}): the result cache will NOT be reused for "
+    stale_txt = (f"server build changed ({', '.join(olds)} -> {build}): the result cache will NOT be reused for "
                  f"{len(stale)} of {len(models)} model(s)") if stale else ""
+    props_parts = [f"{m}: {', '.join(d)}" for m, d in props_stale.items()]
+    props_txt = (f"live server config changed ({'; '.join(props_parts)}): the result cache will NOT be reused"
+                 + ("; any other unloaded models with changed slots/context will also re-run"
+                    if len(models) > len(props_stale) else "")) if props_stale else ""
     survive, survive_runs = observed_survival(cfg) if funnel else (FUNNEL_SURVIVE, 0)
     shape = _stage_shape(cfg, max(1, sum(1 for m in models if not per[m].get("_skip"))), survive)
     survive_txt = (f"funnel: assumes {survive:.0%} of the models pass each gate"
@@ -453,6 +521,7 @@ def estimate(cfg, brief=False, done=None):
               + (f" ({survive_txt})" if funnel else "")
               + (f"; {len(done)} resumed" if done else "")
               + (f"; {stale_txt}" if stale_txt else "")
+              + (f"; {props_txt}" if props_txt else "")
               + (f"; ~{reused} answers from the result cache" if reused else
                  "; full re-run (EVAL_RESULT_CACHE=refresh)" if mode == "refresh" else
                  "; full re-run (result cache off)" if mode == "false" and cfg.run_eval_tests else "")
@@ -472,6 +541,7 @@ def estimate(cfg, brief=False, done=None):
             "refresh": "refresh: FULL re-run, every question is asked again and replaces the cached answer",
             "false": "off: FULL re-run, nothing is reused or stored"}[mode]
               + (f"\n  [warn] {stale_txt} (the build is part of each model's cache fingerprint)" if stale_txt else "")
+              + (f"\n  [warn] {props_txt} (slots and context are part of each model's cache fingerprint)" if props_txt else "")
               + "\n")
     w = max(len(m) for m in models)
     show_c = mode == "true" and cfg.run_eval_tests
