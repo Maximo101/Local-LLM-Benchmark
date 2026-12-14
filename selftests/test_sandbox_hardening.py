@@ -64,6 +64,19 @@ def test_hardening_is_subprocess_only(tmp_path):
     assert not any("LLMB_SUBPROCESS" in a or "LLMB_NPROC" in a for a in cmd)     # the container never gets it
 
 
+def test_subprocess_cmd_uses_pid_namespace_when_available(tmp_path, monkeypatch):
+    monkeypatch.setattr(sandbox, "_can_unshare", lambda: True)
+    monkeypatch.setattr(sandbox, "_can_unshare_pid", lambda: True)
+    cmd, _ = sandbox._subprocess_cmd(_cfg(), str(tmp_path))
+    assert cmd[:4] == ["unshare", "-rnpf", "--mount-proc", "--kill-child"]
+    monkeypatch.setattr(sandbox, "_can_unshare_pid", lambda: False)
+    cmd_fb, _ = sandbox._subprocess_cmd(_cfg(), str(tmp_path))
+    assert cmd_fb[:2] == ["unshare", "-rn"]
+    monkeypatch.setattr(sandbox, "_can_unshare", lambda: False)
+    cmd_plain, _ = sandbox._subprocess_cmd(_cfg(), str(tmp_path))
+    assert cmd_plain[0] == sys.executable
+
+
 def _run_runner(tmp_path, program, env_extra):
     runner_py = os.path.join(os.path.dirname(cache_mod.__file__), "sandbox_runner.py")
     (tmp_path / "prog.py").write_text(program, encoding="utf-8")

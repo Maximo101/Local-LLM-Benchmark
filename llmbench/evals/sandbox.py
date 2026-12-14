@@ -39,6 +39,7 @@ LABEL = "llmbench-sandbox"
 RUNNER_SRC = Path(__file__).with_name("sandbox_runner.py").read_text(encoding="utf-8")
 
 _NETLESS = None          # cached probe: can we drop network access with `unshare -rn`?
+_NETLESS_PID = None      # cached probe: can we also isolate the PID namespace (`unshare -rnpf --mount-proc --kill-child`)?
 
 
 def _can_unshare():
@@ -52,6 +53,23 @@ def _can_unshare():
             except (OSError, subprocess.SubprocessError):
                 _NETLESS = False
     return _NETLESS
+
+
+def _can_unshare_pid():
+    """True when `unshare -rnpf --mount-proc --kill-child` works: makes the runner PID 1 in its own PID namespace so
+    even a program that SIGKILLs its own runner cannot leave orphan processes behind."""
+    global _NETLESS_PID
+    if not _can_unshare():
+        return False
+    if _NETLESS_PID is None:
+        _NETLESS_PID = False
+        try:
+            _NETLESS_PID = subprocess.run(
+                ["unshare", "-rnpf", "--mount-proc", "--kill-child", "true"],
+                capture_output=True, timeout=10, **drop_privileges()).returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            _NETLESS_PID = False
+    return _NETLESS_PID
 
 
 NOBODY = 65534
@@ -153,7 +171,9 @@ def _subprocess_cmd(cfg, td):
     if os.name == "nt":
         env["SYSTEMROOT"] = os.environ.get("SYSTEMROOT", "")
     cmd = [sys.executable, "-I", "runner.py"]
-    if _can_unshare():
+    if _can_unshare_pid():
+        cmd = ["unshare", "-rnpf", "--mount-proc", "--kill-child"] + cmd
+    elif _can_unshare():
         cmd = ["unshare", "-rn"] + cmd
     return cmd, env
 
