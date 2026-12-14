@@ -91,10 +91,11 @@ body.runlock #settings input,body.runlock #settings select,body.runlock #setting
 <div class="card"><div class="fg"><button id="models" class="primary">List the server's models</button><span class="sub" id="modelsub">uses SERVER_URL below; ticking a model edits INCLUDE_MODELS / EXCLUDE_MODELS (Save to keep it)</span></div>
 <div id="modellist"></div></div>
 
-<h2>Compare runs</h2>
-<div class="card"><div class="sub">Pick finished runs (JSON in the output folder) to combine into one dashboard (<code>--compare</code>). Scores are re-computed over all of them together.</div>
+<h2>Compare &amp; diff runs</h2>
+<div class="card"><div class="sub">Pick finished runs (JSON in the output folder) to combine into one dashboard (<code>--compare</code>) or follow the same models across runs with noise-aware stats (<code>--diff-runs</code>, oldest run is the baseline).</div>
 <div id="runs" class="fg" style="margin-top:8px"></div>
-<div class="fg" style="margin-top:8px"><label class="sw"><input type="checkbox" id="force"> --force (combine even when eval settings differ)</label><button id="compare">Compare</button><span id="cmplink"></span></div></div>
+<div class="fg" style="margin-top:8px"><label class="sw"><input type="checkbox" id="force"> --force (combine even when eval settings differ)</label><button id="compare">Compare</button><span id="cmplink"></span></div>
+<div class="fg" style="margin-top:8px"><label class="sw"><input type="checkbox" id="diffrescore"> --diff-rescore (recompute scores with current scoring, in memory only)</label><button id="diffruns">Diff runs</button><span id="difflink"></span></div></div>
 
 <h2>Settings <span class="sub" style="font-size:14px;font-weight:400" id="setsub"></span></h2>
 <div class="fg"><input type="search" id="filter" placeholder="filter settings, e.g. AGENT or colour" style="width:280px"><label class="sw"><input type="checkbox" id="onlychg"> only changed / not at default</label></div>
@@ -389,6 +390,12 @@ $('compare').onclick = async () => {
   if (files.length < 2){ note('warn', 'Pick at least two runs.'); return; }
   const d = await cmd('compare', '--compare ' + files.join(' '), false, {files, force:$('force').checked});
   if (d && !d.code) $('cmplink').innerHTML = '<a href="/compare" target="_blank" rel="noopener">Open the combined dashboard</a>';
+};
+$('diffruns').onclick = async () => {
+  const files = [...document.querySelectorAll('#runs input:checked')].map(i=>i.value).sort();
+  if (files.length < 2){ note('warn', 'Pick at least two runs.'); return; }
+  const d = await cmd('diff-runs', '--diff-runs ' + files.join(' '), false, {files, rescore:$('diffrescore').checked});
+  if (d && !d.code) $('difflink').innerHTML = '<a href="/diff" target="_blank" rel="noopener">Open the run-diff report</a>';
 };
 
 /* models: the checklist edits INCLUDE_MODELS / EXCLUDE_MODELS */

@@ -260,6 +260,13 @@ def test_fixed_commands_only(ui, monkeypatch):
     assert argv[0] == "--compare" and argv[-1] == "--force" and all(Path(a).is_absolute() for a in argv[1:-1])
     with pytest.raises(ValueError):
         server.command_argv("compare", {"files": ["benchmark_20261101_101010.json; rm -rf /"]})
+    dargv = server.command_argv("diff-runs", {"files": ["benchmark_20261101_101010.json",
+                                                        "benchmark_20261102_101010.json"], "rescore": True})
+    assert dargv[0] == "--diff-runs" and dargv[-1] == "--diff-rescore" and all(Path(a).is_absolute() for a in dargv[1:-1])
+    with pytest.raises(ValueError):
+        server.command_argv("diff-runs", {"files": ["benchmark_20261101_101010.json"]})
+    with pytest.raises(ValueError):
+        server.command_argv("diff-runs", {"files": ["benchmark_20261101_101010.json", "../etc/passwd"]})
 
 
 def test_estimate_uses_the_unsaved_values_via_env(ui, monkeypatch):
@@ -329,9 +336,15 @@ def test_page_settings_default_to_localhost(tmp_path, monkeypatch):
 
 # --------------------------------------------------------------------------- run lock, start / stop
 def _sleeper():
-    # "benchmark" in the command line, like a real run (lock_info checks it against pid reuse)
-    return subprocess.Popen([sys.executable, "-c", "import time\ntry:\n time.sleep(60)\nexcept KeyboardInterrupt:\n pass",
-                             "benchmark"])
+    # "benchmark" in the command line, like a real run (lock_info checks it against pid reuse).
+    # Wait for the child to signal readiness so /proc/<pid>/cmdline is populated and SIGINT handling is active.
+    p = subprocess.Popen(
+        [sys.executable, "-c",
+         "import sys, time\nprint('ready', flush=True)\ntry:\n time.sleep(60)\nexcept KeyboardInterrupt:\n pass",
+         "benchmark"],
+        stdout=subprocess.PIPE)
+    p.stdout.readline()
+    return p
 
 
 def test_run_lock(tmp_path):
@@ -555,6 +568,10 @@ def test_page_serves_the_newest_dashboard_and_warns_when_remote(ui, monkeypatch)
     (res / "benchmark_compare_20990101_000000.html").write_text("<html>cmp</html>")
     os.utime(res / "benchmark_compare_20990101_000000.html", (4102444800, 4102444800))
     assert "cmp" in _req(u.port, "GET", "/compare")[2]
+    (res / "run_diff_20990101_000000.html").write_text("<html>diffreport</html>")
+    os.utime(res / "run_diff_20990101_000000.html", (4102444800, 4102444800))
+    st_d, hdr_d, body_d = _req(u.port, "GET", "/diff")
+    assert st_d == 200 and "diffreport" in body_d and "sandbox" in (hdr_d.get("Content-Security-Policy") or "")
     assert _req(u.port, "GET", "/api/state")[2]["remote"] is None or "another machine" in \
         _req(u.port, "GET", "/api/state")[2]["remote"]
     u.env.write_text(u.env.read_text() + "SERVER_URL=http://192.0.2.10:8000\n")

@@ -587,8 +587,13 @@ def lock_info(cfg_or_dir):
     if not pid_alive(pid):
         return None
     cmd = Path(f"/proc/{pid}/cmdline")
-    if cmd.exists() and b"benchmark" not in cmd.read_bytes() and b"llmbench" not in cmd.read_bytes():
-        return None                                     # the pid was reused by something else
+    if cmd.exists():
+        try:
+            raw = cmd.read_bytes()
+        except OSError:
+            return None                                 # exited while we were checking
+        if b"benchmark" not in raw and b"llmbench" not in raw:
+            return None                                 # the pid was reused by something else
     return info
 
 

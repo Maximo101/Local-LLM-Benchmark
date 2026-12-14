@@ -57,10 +57,10 @@ _LOG_RE = re.compile(r"^(benchmark|batch_probe)_[A-Za-z0-9_.-]+\.log$")
 # but can reach neither this page's cookie nor its API (and so no stored secret), whatever a dashboard contains.
 DASH_CSP = "sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox"
 COOKIE = "llmb_ui"
-_DASH_RE = re.compile(r"^benchmark_(dashboard|compare)[A-Za-z0-9_.-]*\.html$")
+_DASH_RE = re.compile(r"^(benchmark_(dashboard|compare)|run_diff_)[A-Za-z0-9_.-]*\.html$")
 _RUN_RE = re.compile(r"^(benchmark_\d{8}_\d{6}|results)\.json$")
 TIMEOUTS = {"check": 180, "check-env": 60, "list-models": 60, "estimate": 300, "reload": 600, "compare": 600,
-            "validate": 60}
+            "diff-runs": 600, "validate": 60}
 
 
 # --------------------------------------------------------------------------- settings of the page itself
@@ -324,12 +324,17 @@ def _ended_status(vals=None):
 
 
 def newest_dashboard(kind="dashboard", vals=None):
-    """The newest benchmark_<kind>*.html: the copy next to benchmark.py or the per-run files in OUTPUT_DIR. The copy
-    can be stale when it couldn't be overwritten (a share where it belongs to root), so modification time decides."""
-    found = [SCRIPT_DIR / f"benchmark_{kind}.html"]
+    """The newest benchmark_<kind>*.html (or run_diff_*.html when kind='diff'): the copy next to benchmark.py or the
+    per-run files in OUTPUT_DIR. The copy can be stale when it couldn't be overwritten (a share where it belongs to
+    root), so modification time decides."""
     d = output_dir(vals)
-    if d.is_dir():
-        found += [p for p in d.iterdir() if p.name.startswith(f"benchmark_{kind}") and _DASH_RE.match(p.name)]
+    if kind == "diff":
+        found = ([p for p in d.iterdir() if p.name.startswith("run_diff_") and _DASH_RE.match(p.name)]
+                 if d.is_dir() else [])
+    else:
+        found = [SCRIPT_DIR / f"benchmark_{kind}.html"]
+        if d.is_dir():
+            found += [p for p in d.iterdir() if p.name.startswith(f"benchmark_{kind}") and _DASH_RE.match(p.name)]
     found = [p for p in found if p.is_file()]
     return max(found, key=lambda p: p.stat().st_mtime) if found else None
 
@@ -483,6 +488,13 @@ def command_argv(cmd, body):
             raise ValueError("pick runs from the list")
         d = output_dir()
         argv = ["--compare", *[str(d / f) for f in files]] + (["--force"] if body.get("force") else [])
+    if cmd == "diff-runs":
+        files = body.get("files") or []
+        known = set(outputs()["runs"])
+        if len(files) < 2 or not all(isinstance(f, str) and f in known for f in files):
+            raise ValueError("pick at least two runs from the list")
+        d = output_dir()
+        argv = ["--diff-runs", *[str(d / f) for f in files]] + (["--diff-rescore"] if body.get("rescore") else [])
     return argv
 
 
@@ -731,8 +743,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, run_state())
         if p == "/api/log":
             return self._send(200, read_log((query.get("offset") or ["0"])[0]))
-        if p in ("/dashboard", "/compare"):                   # the newest one, wherever it could be written
-            f = newest_dashboard("compare" if p == "/compare" else "dashboard")
+        if p in ("/dashboard", "/compare", "/diff"):          # the newest one, wherever it could be written
+            kind = {"/dashboard": "dashboard", "/compare": "compare", "/diff": "diff"}[p]
+            f = newest_dashboard(kind)
             return self._file(f) if f else self._err(404, "no dashboard yet")
         if p.startswith("/results/"):
             name = p[len("/results/"):]
