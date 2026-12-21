@@ -825,7 +825,7 @@ The GPQA authors ask users **not to reveal examples from the dataset in plain te
 | **Budget forcing** (`EVAL_BUDGET_FORCING`) | Closing the thinking at a token budget and asking for the answer, from *s1: Simple test-time scaling* by Muennighoff, Yang, Shi, Li, Fei-Fei, Hajishirzi, Zettlemoyer, Liang, Candès and Hashimoto, 2025 ([arXiv:2501.19393](https://arxiv.org/abs/2501.19393), [simplescaling/s1](https://github.com/simplescaling/s1)). Only the idea is used; no code or data | Apache 2.0 (s1 repository) |
 
 ## 🤖 Acknowledgements
-This project was built through a collaborative multi-AI workflow: directed by the author via Gemini to generate detailed prompts, implemented in code by Claude, and thoroughly tested across a suite of local open-source LLMs.
+This project was built through a collaborative multi-AI workflow: directed by the author via Gemini to generate detailed prompts, initially implemented in code by Claude, later maintained and expanded with Gemini Neon, and thoroughly tested across a suite of local open-source LLMs.
 
 ### Software
 
