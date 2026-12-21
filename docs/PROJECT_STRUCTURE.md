@@ -1,4 +1,4 @@
-# PROJECT_STRUCTURE.md: navigation map for Local-LLM-Benchmark (v2.4.7)
+# PROJECT_STRUCTURE.md: navigation map for Local-LLM-Benchmark (v2.4.8)
 
 Read this file FIRST, then open only the files the task needs. It is self-contained: it describes every module, entry
 point, data flow, output file, test file and rule, so no other document is needed to find your way. It is a map, not
@@ -10,7 +10,7 @@ documentation. Function names are stable and line numbers are not, so find code 
 - Coding agent: Google Antigravity. Its rules file (`AGENTS.md`) and workflows live in the maintainer's workspace
   folder, one level above this repo, together with private notes. They are not part of the repo. All paths in this
   map are relative to the repo root. Cline files (`.clinerules/`, `.clineignore`) are retired.
-- Last updated: 2026-12-14 (v2.4.7: multi-engine auto-detection, non-GGUF quantisation, `--redact`, `estimate.py` direct `/props` & slot/ctx invalidation, `--diff-runs` UI, PID-namespace sandbox, CI).
+- Last updated: 2026-12-21 (v2.4.8: Basalt `/pause`+`/wake` unload, `prompt_tokens_details.cached_tokens` fallback, decode warmup, UI startup stderr capture & `Content-Length` hardening, PID-namespace sandbox, `--diff-runs` UI, CI).
 
 ## 0. Repository files (root)
 
