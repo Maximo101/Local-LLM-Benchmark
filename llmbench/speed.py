@@ -81,10 +81,20 @@ def measure(cfg, session, gpu, host, ha, model, prompt, max_tokens, timeout, cac
         cpu_w = ha.window_avg(t0, t1)
     gpu_w = avg(col(g, "gpu_w"))
     energy = request_energy_j(gpu_w, cpu_w, wall, e0, e1)
+    ptd = usage.get("prompt_tokens_details")
+    cached_tokens = ptd.get("cached_tokens") if isinstance(ptd, dict) else None
+    cache_n = timings.get("cache_n")
+    cache_from_usage = False
+    if isinstance(cached_tokens, (int, float)) and not isinstance(cached_tokens, bool) and (
+        cache_n is None or (cache_n == 0 and cached_tokens > 0)
+    ):
+        cache_n = int(cached_tokens)
+        cache_from_usage = True
     res = {"tps": float(tps), "tps_basis": basis, "prompt_tps": timings.get("prompt_per_second"),
             "ttft_ms": timings.get("prompt_ms"), "gen_ms": timings.get("predicted_ms"),
             "wall_s": wall, "tokens": tokens, "energy_j": energy, "attempts": mark["attempts"],
-            "cache_n": timings.get("cache_n"), "prompt_n": timings.get("prompt_n"),
+            "cache_n": cache_n, "cache_from_usage": cache_from_usage,
+            "prompt_n": timings.get("prompt_n"), "prompt_tokens": usage.get("prompt_tokens"),
             "gpu_w": gpu_w, "gpu_peak_w": vmax(col(g, "gpu_w")), "gpu_util": avg(col(g, "gpu_util")),
             "gpu_temp": vmax(col(g, "gpu_temp")), "vram_gb": vmax(col(g, "vram_gb")),
             "vram_total_gb": vmax(col(g, "vram_total_gb")),
@@ -96,13 +106,16 @@ def measure(cfg, session, gpu, host, ha, model, prompt, max_tokens, timeout, cac
 
 def cache_test(cfg, session, gpu, host, ha, model) -> dict:
     """Multi-turn proxy: send a long unique prompt (cold), then the same prompt plus a follow-up (warm).
-    llama.cpp reports how many prompt tokens it reused (timings.cache_n)."""
+    Reads llama.cpp's timings.cache_n or OpenAI-compatible usage.prompt_tokens_details.cached_tokens."""
     text = prefill_prompt(cfg.prefill_words)
     cold = measure(cfg, session, gpu, host, ha, model, text, 16, cfg.timeout_logic, cache=True)
     warm = measure(cfg, session, gpu, host, ha, model, text + "\n\nNow list three keywords.", 16,
                    cfg.timeout_logic, cache=True)
     if warm["cache_n"] is None:
         hit = None
+    elif warm.get("cache_from_usage") and warm.get("prompt_tokens"):
+        total = warm["prompt_tokens"]
+        hit = min(100.0, 100.0 * (warm["cache_n"] or 0) / total) if total else None
     else:
         reused, fresh = warm["cache_n"] or 0, warm["prompt_n"] or 0
         hit = 100 * reused / (reused + fresh) if reused + fresh else None
@@ -142,6 +155,13 @@ def _cold_load(cfg, session, host, model, r, strata, unloaded, unload_state):
         unload_state["ctx_warned"] = True
         print("  [warn] could not read the context size ("
               + ("set SECONDARY_CTX in .env)" if strata else "tried /upstream/<model>/props and /running)"))
+    # Short untimed decode warmup after load_s is recorded so CUDA graphs, speculative drafters and dynamic
+    # weight caches are warm before run #1 of _timed_runs (reduces artificial first-run spread).
+    try:
+        post_chat(cfg, session, {"model": model, "max_tokens": 32, "stream": False,
+                                 "messages": [{"role": "user", "content": "Count from 1 to 20."}]}, cfg.timeout_tech)
+    except BenchError:
+        pass
 
 
 def check_min_ctx(cfg, r):

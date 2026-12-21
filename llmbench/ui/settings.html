@@ -451,7 +451,7 @@ function whyFailed(){                  /* the last lines of the run log that say
 function runEnded(d){                  /* say how it ended; a failed run is not "ended" in green */
   const s = d.status || {}, dash = ' <a href="/dashboard" target="_blank" rel="noopener">Open the latest dashboard</a>';
   if (s.state === 'failed' || (!d.status && d.exited != null)){
-    const why = whyFailed();
+    const why = whyFailed() || (d.error || '');
     note('errc', '<b>The run failed' + (s.phase ? ' while ' + esc(s.phase) : '') + (d.exited != null && !d.status ? ' (exit code ' + d.exited + ' before it started)' : '') + '.</b>' +
       (why ? '<pre class="out">' + esc(why) + '</pre>' : ' No reason was recorded: run <code>python benchmark.py</code> in a terminal on this machine to see it.') +
       ' Nothing was measured.', true, 'run');

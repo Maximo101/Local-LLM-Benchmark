@@ -288,6 +288,26 @@ def guides(vals):
 
 _CHILD = {"proc": None, "started": None}           # the run this page started (until its lock file appears)
 _LAST = {"log": None}                               # the last run's log: its tail is read after the lock is gone
+_START_ERR_NAME = ".ui_start_err.log"               # private stderr capture for a child that fails before logging
+
+
+def _read_start_error(vals=None) -> str | None:
+    p = output_dir(vals) / _START_ERR_NAME
+    try:
+        if not p.is_file():
+            return None
+        with open(p, "rb") as fh:
+            size = fh.seek(0, 2)
+            if size == 0:
+                return None
+            fh.seek(max(0, size - 4096))
+            text = fh.read().decode("utf-8", "replace").strip()
+    except OSError:
+        return None
+    if not text:
+        return None
+    lines = [ln for ln in text.splitlines() if ln.strip()]
+    return "\n".join(lines[-5:]) if lines else None
 
 
 def run_state(vals=None):
@@ -308,6 +328,9 @@ def run_state(vals=None):
         out.update(status=end, log=end.get("log"))
     elif proc is not None:                          # this page started a run that never wrote a status (refused, crashed on start)
         out["exited"] = proc.returncode
+        err = _read_start_error(vals)
+        if err:
+            out["error"] = err
     return out
 
 
@@ -528,9 +551,25 @@ def start_run(mode):
         raise ValueError("mode is all, speed, evals, probe or resume")
     detach = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt"   # Stop = Ctrl+Break
               else {"start_new_session": True})
-    p = subprocess.Popen([sys.executable, str(SCRIPT_DIR / "benchmark.py"), *_env_arg(), *flags], cwd=SCRIPT_DIR,
-                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                         env=dict(os.environ), **detach)                # the run writes its own log file
+    err_fh = None
+    try:
+        out_dir = output_dir()
+        out_dir.mkdir(parents=True, exist_ok=True)
+        err_path = out_dir / _START_ERR_NAME
+        err_fh = open(err_path, "wb")
+        envfile.private(err_path)
+    except OSError:
+        if err_fh is not None:
+            err_fh.close()
+        err_fh = None
+    try:
+        p = subprocess.Popen([sys.executable, str(SCRIPT_DIR / "benchmark.py"), *_env_arg(), *flags], cwd=SCRIPT_DIR,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=err_fh if err_fh is not None else subprocess.DEVNULL,
+                             env=dict(os.environ), **detach)                # the run writes its own log file
+    finally:
+        if err_fh is not None:
+            err_fh.close()
     _CHILD.update(proc=p, started=datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
     _LAST["log"] = None                             # the new run's log appears with its lock file
     return p.pid
@@ -606,7 +645,8 @@ def read_log(offset):
     if not log or not Path(log).is_file():
         return {"running": st["running"], "text": "", "offset": 0, "log": log, "status": st.get("status"),
                 "pid": st.get("pid"), "started": st.get("started"),     # v2.3.2: the status line read "pid undefined"
-                "exited": st.get("exited"), "pause_requested": st.get("pause_requested")}   # until the run's log file existed
+                "exited": st.get("exited"), "error": st.get("error"),
+                "pause_requested": st.get("pause_requested")}   # until the run's log file existed
     with open(log, "rb") as fh:
         size = fh.seek(0, 2)
         offset = max(0, min(int(offset), size))
@@ -709,9 +749,13 @@ class Handler(BaseHTTPRequestHandler):
         return url, query, via_query
 
     def _body(self):
-        n = int(self.headers.get("Content-Length") or 0)
-        if n > 2_000_000:
-            raise ValueError("request too large")
+        raw = self.headers.get("Content-Length")
+        try:
+            n = int(raw) if raw else 0
+        except ValueError:
+            raise ValueError("invalid Content-Length")
+        if n < 0 or n > 2_000_000:
+            raise ValueError("request too large" if n > 2_000_000 else "invalid Content-Length")
         return json.loads(self.rfile.read(n) or b"{}") if n else {}
 
     def _file(self, path, ctype="text/html"):

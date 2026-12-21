@@ -178,3 +178,64 @@ def test_tie_zone_marks_close_top_models_even_with_zero_miss_cost(monkeypatch):
     assert b["agent_tie_with"] is None
     lines = tie_lines(rows)
     assert any("Top1 97.19 vs Top2 97.01" in ln and "both in quality tie zone" in ln for ln in lines)
+
+
+def test_unload_all_supports_basalt_pause_and_wake():
+    from llmbench import client
+
+    calls = []
+
+    class _FakeResp:
+        def __init__(self, status_code):
+            self.status_code = status_code
+
+    class _FakeSession:
+        def post(self, url, json=None, timeout=None):
+            calls.append((url, json))
+            if url.endswith("/pause"):
+                return _FakeResp(200)
+            if url.endswith("/wake"):
+                return _FakeResp(200)
+            return _FakeResp(404)
+
+    cfg = SimpleNamespace(base_url="http://basalt:8080")
+    assert client.unload_all(cfg, _FakeSession()) is True
+    assert ("http://basalt:8080/pause", {"unload": True}) in calls
+    assert ("http://basalt:8080/wake", {}) in calls
+    assert calls.index(("http://basalt:8080/pause", {"unload": True})) < calls.index(("http://basalt:8080/wake", {}))
+
+
+def test_cache_test_uses_openai_prompt_tokens_details_fallback(monkeypatch):
+    cfg = SimpleNamespace(prefill_words=100, timeout_logic=30.0)
+    calls = iter([
+        {"cache_n": 0, "cache_from_usage": True, "prompt_n": 1000, "prompt_tokens": 1000, "ttft_ms": 1000.0},
+        {"cache_n": 950, "cache_from_usage": True, "prompt_n": 1000, "prompt_tokens": 1000, "ttft_ms": 50.0},
+    ])
+    monkeypatch.setattr(speed, "measure", lambda *a, **kw: next(calls))
+    res = speed.cache_test(cfg, None, None, None, None, "BasaltModel")
+    assert res["hit"] == pytest.approx(95.0)
+    assert res["speedup"] == pytest.approx(20.0)
+
+
+def test_ui_captures_startup_stderr_and_rejects_negative_content_length(tmp_path, monkeypatch, ui):
+    from llmbench.ui import server
+
+    u = ui(token="")
+    # Negative Content-Length must be rejected cleanly with HTTP 400 (never rfile.read(-1))
+    st_bad, _, _ = _req(u.port, "POST", "/api/check", None,
+                        headers={"Content-Length": "-1", "Content-Type": "application/json", "X-LLMB-UI": "1"})
+    assert st_bad == 400
+
+    # Startup error file surfaces in run_state() when child exits before writing run_status.json
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    (out_dir / server._START_ERR_NAME).write_text("line1\n[error] bad .env setting\n", encoding="utf-8")
+    monkeypatch.setattr(server, "output_dir", lambda vals=None: out_dir)
+    monkeypatch.setitem(server._CHILD, "proc", SimpleNamespace(poll=lambda: 1, returncode=1, pid=12345))
+    monkeypatch.setitem(server._CHILD, "started", "2099-01-01 00:00:00")
+    st = server.run_state()
+    assert st["running"] is False
+    assert st["exited"] == 1
+    assert "[error] bad .env setting" in (st.get("error") or "")
+    monkeypatch.setitem(server._CHILD, "proc", None)
+    monkeypatch.setitem(server._CHILD, "started", None)

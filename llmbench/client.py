@@ -128,6 +128,20 @@ def unload_all(cfg, session) -> bool:
                 return True
         except requests.RequestException:
             pass
+    # Basalt frees GPU VRAM via POST /pause {"unload": true}, then POST /wake {} resumes on-demand admission.
+    try:
+        if session.post(cfg.base_url + "/pause", json={"unload": True}, timeout=30).status_code < 400:
+            try:
+                for _ in range(2):
+                    try:
+                        if session.post(cfg.base_url + "/wake", json={}, timeout=30).status_code < 400:
+                            break
+                    except requests.RequestException:
+                        pass
+            finally:
+                return True
+    except requests.RequestException:
+        pass
     return False
 
 
