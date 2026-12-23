@@ -4,7 +4,7 @@
   <img src="./assets/banner.png" alt="Banner" width="100%" />
 </a>
 
-An automated, real-load benchmark for LLMs tested on [llama-swap](https://github.com/mostlygeek/llama-swap) and [Basalt](https://github.com/jesdga95/basalt) (and briefly tested for single-model runs on `ghcr.io/niko1221/strata:latest-cuda13`), this benchmark suite works out-of-the-box with any OpenAI API-compatible endpoint—including Ollama, llama.cpp, LM Studio, vLLM, and cloud providers.
+An automated, real-load benchmark for LLMs tested on [llama-swap](https://github.com/mostlygeek/llama-swap) and [Basalt](https://github.com/jesdga95/basalt) and briefly tested for single-model runs on [Strata](ghcr.io/niko1221/strata:latest-cuda13), this benchmark suite works out-of-the-box with any OpenAI API-compatible endpoint—including Ollama, llama.cpp, LM Studio, vLLM, and cloud providers.
 
 ## **Speed Test**
 For every model on your server selected it measures generation speed (Technical + Logic prompts), prefill speed at the prompt lengths you actually deploy, agent-prompt time to first token, load time, prompt-cache efficiency and context size, while tracking GPU power, VRAM, temperature and CPU power. It reads what the server really loaded (launch flags and the GGUF header: KV-cache type, bits per weight, experts, KV cost per token). From those it derives energy per token, efficiency and (optionally) electricity cost. Note: Speed tests are quick and can be done seperately to evaluation tests.
@@ -124,23 +124,49 @@ To use a different backend, simply update your environment variables or configur
 
 ## 🔬 Installation
 
-1. Clone the repository:
+1. **Clone the repository:**
    ```bash
    git clone https://github.com/Maximo101/Local-LLM-Benchmark.git
    cd Local-LLM-Benchmark
    ```
 
-2. Install dependencies:
+2. **Create a virtual environment and install dependencies:**
    ```bash
+   python3 -m venv .venv
+   source .venv/bin/activate        # Windows: .venv\Scripts\activate
    pip install -r requirements.txt
    ```
    *(Note: `datasets` is required for evaluation testing and brings in `huggingface_hub` automatically. `nvidia-ml-py` (NVML) and `aiohttp` are optional at runtime: without them the tool falls back to `nvidia-smi` and a thread pool.)*
 
-3. Configure your environment:
+3. **Launch the Settings UI (easiest way to configure and run):**
+   The built-in web UI is the easiest way to set up `.env`, pick models, check your hardware/server, estimate run times, start or stop benchmarks, and open the dashboard — you don't need to edit `.env` by hand first.
+
+   * **On the same machine (desktop):**
+     ```bash
+     python benchmark.py --ui
+     ```
+     Opens `http://localhost:41010/` automatically (no token required on localhost).
+
+   * **On a headless server (opening from another PC on your LAN):**
+     Pass `UI_HOST` and `UI_PORT` on the command line (or uncomment them in PART 3 of `.env`; there are no `--host`/`--port` CLI flags):
+     ```bash
+     UI_HOST=0.0.0.0 UI_PORT=41010 python benchmark.py --ui
+     ```
+     *(Use `0.0.0.0` to listen on all interfaces, or set `UI_HOST` to the server's LAN IP. Default port is `41010`.)*
+
+     **Where to get the token:** You do not need to create one yourself. On the first LAN start, `--ui` automatically generates a secure token, saves it to `.env` as `UI_TOKEN`, and prints the ready-to-open link in the terminal:
+     ```text
+     http://<server-ip>:41010/?token=<generated-token>
+     ```
+     Open that link once in your browser — it saves the token as a cookie so you won't need to enter it again on that browser. If you need the token later (for another browser or PC), check the URL printed whenever `--ui` starts or read `UI_TOKEN=` in `.env`. *(If you choose your own `UI_TOKEN` in `.env` for LAN access, it must be at least 16 characters.)*
+
+   See [Settings page (`--ui`)](#settings-page---ui) for the full feature list and security details.
+
+4. **Prefer the command line instead of the UI?**
    ```bash
    cp .env.example .env
    ```
-   Edit PART 1 (your setup) and PART 2 (your run) of `.env`; PART 3 is optional. After updating the tool, run `python benchmark.py --check-env` to find settings that are new, renamed or misspelt (see [Configuration](#configuration)).
+   Edit PART 1 (your setup) and PART 2 (your run) of `.env`; PART 3 (including `UI_HOST`, `UI_PORT`, and `UI_TOKEN`) is optional. After updating the tool, run `python benchmark.py --check-env` to find settings that are new, renamed or misspelt (see [Configuration](#configuration)).
 
 ### Project layout
 
@@ -178,6 +204,8 @@ selftests/              pytest suite with a mock llama-swap server and synthetic
 ```
 
 ## 🚀 Usage
+
+> **Easiest way:** Start the web UI with `python benchmark.py --ui` (see [Installation](#-installation) for LAN IP, port and token setup, and [Settings page (`--ui`)](#settings-page---ui) for details). Everything below can be run from the UI or directly from the command line.
 
 **1. Verify telemetry sources**
 
@@ -444,7 +472,13 @@ A page in the dashboard's style (light or dark) for everything in `.env`. Editin
 * **While a run is active (v2.3.2)** the status next to the Run buttons is bold red (`running (pid ..., since ...)`; grey `idle` otherwise) and everything that changes state is locked: **Save**, **Return to defaults**, the favourites, **Reload dashboard**, the Run buttons, every setting and the model ticks. A click on any of them shows **Run active**. Estimate, the checks, Compare and opening the dashboard still work. The server refuses Save and Return to defaults during a run as well (HTTP 409), whichever page or script asks.
 * **Context sizes:** every setting that takes a context size in tokens (`AGENT_CTX_MIN`, `AGENT_CTX_CURVE`, `LONGCTX_LENGTHS`, `PREFILL_CTX_TESTS`, `PREFILL_DEPTH`, `AGENT_PROMPT_TOKENS`, `MIN_CTX`, `SECONDARY_CTX`, `BUDGET_<PROFILE>_MIN_CTX`) has an ⓘ and a hover tip with the usual sizes: 4096 (4k), 8192 (8k), 16384 (16k), 32768 (32k), 65536 (64k), 92160 (90k), 131072 (128k), 262144 (256k), 524288 (512k), 1048576 (1M) | Enter the whole number (bracket value are just for help - do not use them in the fields).
 
-**Opening it from another PC** (a headless server, Unraid): set `UI_HOST=0.0.0.0` (or the server's LAN address) in `.env`. On the first start a token is generated, saved as `UI_TOKEN` and printed in the address (`http://192.168.1.20:41010/?token=...`). Open that address once; the browser keeps the token as a cookie. `UI_PORT` changes the port.
+**Opening it from another PC** (a headless server, Unraid): set `UI_HOST=0.0.0.0` (or the server's LAN IP) and optionally `UI_PORT=41010` in PART 3 of `.env`, or pass them on the command line:
+
+```bash
+UI_HOST=0.0.0.0 UI_PORT=41010 python benchmark.py --ui
+```
+
+On the first LAN start a token is automatically generated, saved to `.env` as `UI_TOKEN`, and printed in the startup URL (`http://192.168.1.20:41010/?token=...`). Open that address once; the browser keeps the token as a cookie. To find the token again later (for another browser or PC), check the URL printed when `--ui` starts or read `UI_TOKEN=` in `.env`. If you set your own `UI_TOKEN` for LAN access, it must be at least 16 characters.
 
 **Security:**
 
