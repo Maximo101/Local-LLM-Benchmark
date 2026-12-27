@@ -40,8 +40,10 @@ def test_prefill_at_depth_measured_with_cache_reuse(monkeypatch, tmp_path, serve
     text = "".join(p.read_text() for p in log)
     assert "prefill at depth not recorded" in text and "reused 15 of" in text
     # the request that measured it carried the cached prompt as its first message, with cache_prompt on
-    reqs = [r for r in mock_server.STATE["requests"] if len(r["messages"]) == 3 and r.get("cache_prompt")]
-    assert reqs and reqs[0]["messages"][2]["content"].startswith("Tool result (read_file):")
+    reqs = [r for r in mock_server.STATE["requests"]
+            if len(r["messages"]) == 3 and r.get("cache_prompt")
+            and r["messages"][2]["content"].startswith("Tool result (read_file):")]
+    assert reqs
     # CSV has the fixed columns; the timing phase is recorded
     rows = list(csv.DictReader(open(next((tmp_path / "results").glob("benchmark_2*.csv")), newline="")))
     assert "prefill_depth_tps" in rows[0] and float(rows[0]["prefill_depth_tps"]) == pytest.approx(250.0)

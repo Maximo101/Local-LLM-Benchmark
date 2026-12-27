@@ -239,3 +239,64 @@ def test_ui_captures_startup_stderr_and_rejects_negative_content_length(tmp_path
     assert "[error] bad .env setting" in (st.get("error") or "")
     monkeypatch.setitem(server._CHILD, "proc", None)
     monkeypatch.setitem(server._CHILD, "started", None)
+
+
+def test_agent_ctx_basis_warning_flags_gap_in_config_and_check_env(tmp_path):
+    from llmbench.config import agent_ctx_basis_warning
+    from llmbench.envspec import check_env
+
+    # Gap: 32k < 64k (smallest basis length) triggers warning
+    w = agent_ctx_basis_warning(32768, "64k,90k")
+    assert w is not None and "32,768" in w and "64k" in w
+    # No warning when aligned, disabled, or dynamic basis
+    assert agent_ctx_basis_warning(65536, "64k,90k") is None
+    assert agent_ctx_basis_warning(32768, "32k,64k") is None
+    assert agent_ctx_basis_warning(0, "64k,90k") is None
+    assert agent_ctx_basis_warning(32768, "common") is None
+    assert agent_ctx_basis_warning(32768, "all") is None
+
+    # Surfaced in check_env() notes (for --check-env and --ui /api/check)
+    env_file = tmp_path / ".env"
+    env_file.write_text("AGENT_CTX_MIN=32768\nAGENT_LONGCTX_BASIS=64k,90k\n", encoding="utf-8")
+    rep = check_env(env_path=env_file, environ={})
+    assert any("AGENT_CTX_MIN=32,768" in line and "64k" in line for line in rep.info)
+
+
+def test_cache_test_uses_two_turn_followup_preserving_cold_prefix(monkeypatch):
+    cfg = SimpleNamespace(prefill_words=80, timeout_logic=30.0)
+    sent = []
+
+    def fake_measure(cfg_, session, gpu, host, ha, model, prompt, max_tokens, timeout, cache=False, messages=None):
+        sent.append((prompt, messages))
+        if len(sent) == 1:
+            return {"cache_n": 0, "cache_from_usage": True, "prompt_n": 100, "prompt_tokens": 100, "ttft_ms": 500.0}
+        return {"cache_n": 98, "cache_from_usage": True, "prompt_n": 105, "prompt_tokens": 105, "ttft_ms": 10.0}
+
+    monkeypatch.setattr(speed, "measure", fake_measure)
+    res = speed.cache_test(cfg, None, None, None, None, "BasaltModel")
+    assert len(sent) == 2
+    cold_prompt, cold_msgs = sent[0]
+    warm_prompt, warm_msgs = sent[1]
+    assert cold_prompt is None and warm_prompt is None
+    assert len(cold_msgs) == 1 and cold_msgs[0]["role"] == "user"
+    assert len(warm_msgs) == 3
+    assert warm_msgs[0] == cold_msgs[0]
+    assert warm_msgs[1]["role"] == "assistant"
+    assert warm_msgs[2]["role"] == "user"
+    assert res["hit"] == pytest.approx(100.0 * 98 / 105)
+    assert res["speedup"] == pytest.approx(50.0)
+
+
+def test_cold_load_runs_96_token_decode_warmup_after_load_s(monkeypatch):
+    payloads = []
+    monkeypatch.setattr(speed, "post_chat", lambda cfg, session, payload, timeout: payloads.append(payload) or {})
+    monkeypatch.setattr(speed.modelinfo, "collect", lambda *a, **kw: None)
+    cfg = SimpleNamespace(timeout_load=60.0, timeout_tech=30.0)
+    host = SimpleNamespace(ram=SimpleNamespace(rescan=lambda: None))
+    r = blank("MoEModel")
+    r["ctx_size"] = 131072
+    speed._cold_load(cfg, None, host, "MoEModel", r, strata=False, unloaded=True, unload_state={})
+    assert r["load_s"] is not None
+    assert len(payloads) == 2
+    assert payloads[0]["max_tokens"] == 8
+    assert payloads[1]["max_tokens"] == 96
