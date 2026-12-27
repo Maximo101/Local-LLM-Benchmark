@@ -484,6 +484,14 @@ def check_env(env_path=None, example_path=None, environ=None) -> EnvReport:
         if k in bdefaults:
             rep.info.append(f"{k}={values[k]} (built-in {bdefaults[k]:g})" if isinstance(bdefaults[k], float)
                             else f"{k}={values[k]} (built-in {bdefaults[k]})")
+    from .config import agent_ctx_basis_warning
+    raw_ctx = values.get("AGENT_CTX_MIN", "65536").strip().lower()
+    ctx_min = 0 if raw_ctx in ("", "0", "off", "false", "none") else (int(raw_ctx) if raw_ctx.isdigit() else None)
+    lc_basis = values.get("AGENT_LONGCTX_BASIS", "64k,90k")
+    if ctx_min is not None:
+        warn = agent_ctx_basis_warning(ctx_min, lc_basis)
+        if warn:
+            rep.info.append(warn)
     return rep
 
 

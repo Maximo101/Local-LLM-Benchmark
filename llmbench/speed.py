@@ -105,12 +105,18 @@ def measure(cfg, session, gpu, host, ha, model, prompt, max_tokens, timeout, cac
 
 
 def cache_test(cfg, session, gpu, host, ha, model) -> dict:
-    """Multi-turn proxy: send a long unique prompt (cold), then the same prompt plus a follow-up (warm).
+    """Multi-turn proxy: send a long unique prompt (cold), then a follow-up turn on the same conversation (warm).
+    Appending assistant + user turns (rather than mutating the single user message) matches real multi-turn agent use
+    and hits turn/checkpoint-boundary KV caches on hybrid/recurrent-state engines (e.g. Basalt) as well as llama.cpp.
     Reads llama.cpp's timings.cache_n or OpenAI-compatible usage.prompt_tokens_details.cached_tokens."""
     text = prefill_prompt(cfg.prefill_words)
-    cold = measure(cfg, session, gpu, host, ha, model, text, 16, cfg.timeout_logic, cache=True)
-    warm = measure(cfg, session, gpu, host, ha, model, text + "\n\nNow list three keywords.", 16,
-                   cfg.timeout_logic, cache=True)
+    cold_msgs = [{"role": "user", "content": text}]
+    warm_msgs = cold_msgs + [
+        {"role": "assistant", "content": "Understood."},
+        {"role": "user", "content": "Now list three keywords."},
+    ]
+    cold = measure(cfg, session, gpu, host, ha, model, None, 16, cfg.timeout_logic, cache=True, messages=cold_msgs)
+    warm = measure(cfg, session, gpu, host, ha, model, None, 16, cfg.timeout_logic, cache=True, messages=warm_msgs)
     if warm["cache_n"] is None:
         hit = None
     elif warm.get("cache_from_usage") and warm.get("prompt_tokens"):
@@ -155,11 +161,12 @@ def _cold_load(cfg, session, host, model, r, strata, unloaded, unload_state):
         unload_state["ctx_warned"] = True
         print("  [warn] could not read the context size ("
               + ("set SECONDARY_CTX in .env)" if strata else "tried /upstream/<model>/props and /running)"))
-    # Short untimed decode warmup after load_s is recorded so CUDA graphs, speculative drafters and dynamic
-    # weight caches are warm before run #1 of _timed_runs (reduces artificial first-run spread).
+    # Short untimed decode warmup after load_s is recorded so CUDA graphs, speculative drafters, dynamic
+    # weight caches and MoE expert-pool auto-tuners (e.g. Basalt) are warm before run #1 of _timed_runs.
     try:
-        post_chat(cfg, session, {"model": model, "max_tokens": 32, "stream": False,
-                                 "messages": [{"role": "user", "content": "Count from 1 to 20."}]}, cfg.timeout_tech)
+        post_chat(cfg, session, {"model": model, "max_tokens": 96, "stream": False,
+                                 "messages": [{"role": "user", "content": "Count from 1 to 80, separated by commas."}]},
+                  cfg.timeout_tech)
     except BenchError:
         pass
 

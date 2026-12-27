@@ -647,6 +647,37 @@ def _lc_basis(raw):
     return ",".join(sorted(set(labels), key=order.index))
 
 
+def agent_ctx_basis_warning(agent_ctx_min, agent_longctx_basis) -> str | None:
+    """Warn when AGENT_CTX_MIN is smaller than the smallest length in AGENT_LONGCTX_BASIS: any ranked model whose
+    context sits in that gap has no basis long-context result and causes agent.basis() to drop long-context from
+    the Agent score for every model in the run."""
+    if not agent_ctx_min or not agent_longctx_basis:
+        return None
+    raw = str(agent_longctx_basis).strip().strip('"').strip("'").lower()
+    if raw in ("common", "all"):
+        return None
+    by_label = {lab: n for n, lab in LONGCTX_SLOTS.items()}
+    toks = []
+    for part in raw.split(","):
+        p = part.strip()
+        if not p:
+            continue
+        if p.isdigit() and int(p) in LONGCTX_SLOTS:
+            toks.append(int(p))
+        elif p in by_label:
+            toks.append(by_label[p])
+    if not toks:
+        return None
+    min_basis = min(toks)
+    if int(agent_ctx_min) < min_basis:
+        min_lab = LONGCTX_SLOTS.get(min_basis, str(min_basis))
+        return (f"AGENT_CTX_MIN={int(agent_ctx_min):,} is below the smallest AGENT_LONGCTX_BASIS length "
+                f"({min_lab} = {min_basis:,}): any ranked model below {min_lab} will have no basis long-context "
+                f"result and will drop long-context from the Agent score for all models. "
+                f"Set AGENT_CTX_MIN={min_basis} or include smaller lengths in AGENT_LONGCTX_BASIS.")
+    return None
+
+
 def load_config() -> Config:
     _load_dotenv()
     _export_hf_token()

@@ -467,6 +467,11 @@ def _run(args, cfg, stamp, info):
             estimate(cfg, brief=True, done=done)   # v2.4: a --resume run keeps the speed rows it already has
         except Exception:
             pass
+        if cfg.run_eval_tests and cfg.eval_longctx:
+            from .config import agent_ctx_basis_warning
+            warn = agent_ctx_basis_warning(cfg.agent_ctx_min, cfg.agent_longctx_basis)
+            if warn:
+                print(f"[warn] {warn}")
         if evals_only:
             # API-client mode: no GPU / RAPL / RAM sampling, nothing local is read.
             st.cpu_source = "not measured (evals-only run)"
